@@ -15,6 +15,7 @@ There is deliberately no in-flight menu page. The application page contains requ
 ## 1. Supabase setup
 
 1. Create a Supabase project and run `supabase/schema.sql` once in **SQL Editor**.
+   Existing projects should also run each new script in `supabase/migrations/` once. The wallet-adjustment feature requires `20261230_admin_adjust_wallet.sql`; post-flight rewards require `20261230_postflight_wallet_rewards.sql`.
 2. In **Authentication → Providers → Discord**, enable Discord and enter the Discord OAuth application client ID and secret. In the Discord Developer Portal, add the Supabase callback URL:
 
    `https://<SUPABASE_PROJECT_REF>.supabase.co/auth/v1/callback`
@@ -84,6 +85,8 @@ The importer reads SQLite in read-only mode, is safe to rerun, stores source row
 
 - A new employee starts without an accepted employee role. Accepting one of the seven applications adds the corresponding role and queues Discord sync.
 - Use Tier 4 settings to edit price/rate/cooldown/safety values. Changes to each setting require a reason and are recorded with old/new JSON values in the read-only audit log.
+- Full Admin can grant or deduct whole-pound wallet funds from the Staff Panel. Every adjustment requires a reason, appears in the audit log, and cannot reduce a member below £0. This wallet is separate from Robux payroll.
+- When a flight is marked Ended, the system queues one £5,000 wallet reward for each unique assigned crew member and booked passenger. A Flight Host or higher must approve the batch in the Flight Hosts tab; the approver cannot approve a batch containing their own reward. Canceled flights have pending rewards voided.
 - The Full Admin settings tab reports the last bot heartbeat, role/flight sync queue backlogs, and the most recent sync failure.
 - Wallet funds (`wallet_balance`, £) are independent from payroll (`robux_owed`, `total_robux_earned`). Clock sessions calculate Robux from actual whole minutes and the custom user rate, then rank rate, then base rate.
 - The default class/ticket prices and ticket lifetimes are seeded in `system_settings`. Class tickets require their one-time class unlock. Charter tickets require `Private Jet Exclusive`. The website and `/store` Discord command offer the previous shop's class tickets, unlocks, six charters (including Luxury A350), and VIP Member Status. VIP costs £100,000, lasts 30 days, and lets holders claim £2,500 every two hours up to a £900,000 total cap using `/vip-claim`.

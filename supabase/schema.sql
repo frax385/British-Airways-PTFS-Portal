@@ -228,6 +228,24 @@ create table public.bookings (
 create trigger bookings_queue_discord_sync after insert or update or delete on public.bookings
 for each row execute function public.enqueue_booking_flight_sync();
 
+create table public.flight_wallet_rewards (
+  id uuid primary key default gen_random_uuid(),
+  flight_id uuid not null references public.flights(id),
+  user_id uuid not null references public.users(id),
+  recipient_name text not null,
+  amount bigint not null default 5000 check (amount = 5000),
+  status text not null default 'pending' check (status in ('pending','approved','void')),
+  created_at timestamptz not null default now(),
+  approved_by uuid references public.users(id),
+  approved_at timestamptz,
+  approval_reason text,
+  unique (flight_id,user_id),
+  check (status <> 'approved' or
+    (approved_by is not null and approved_at is not null and nullif(trim(approval_reason),'') is not null))
+);
+create index flight_wallet_rewards_pending_idx
+  on public.flight_wallet_rewards(status,created_at) where status='pending';
+
 create or replace function public.enqueue_inventory_role_sync()
 returns trigger language plpgsql security definer set search_path = public
 as $$
@@ -533,6 +551,7 @@ create trigger audit_users after insert or update or delete on public.users for 
 create trigger audit_roles after insert or update or delete on public.user_roles for each row execute function public.write_audit_row();
 create trigger audit_flights after insert or update or delete on public.flights for each row execute function public.write_audit_row();
 create trigger audit_flight_assignments after insert or update or delete on public.flight_assignments for each row execute function public.write_audit_row();
+create trigger audit_flight_wallet_rewards after insert or update or delete on public.flight_wallet_rewards for each row execute function public.write_audit_row();
 create trigger audit_applications after insert or update or delete on public.applications for each row execute function public.write_audit_row();
 create trigger audit_settings after insert or update or delete on public.system_settings for each row execute function public.write_audit_row();
 create trigger audit_shifts after insert or update or delete on public.clock_sessions for each row execute function public.write_audit_row();
@@ -544,6 +563,34 @@ create trigger audit_payouts after insert or update or delete on public.payout_r
 create trigger audit_unlocks after insert or update or delete on public.class_unlocks for each row execute function public.write_audit_row();
 create trigger audit_ranks after insert or update or delete on public.ranks for each row execute function public.write_audit_row();
 create trigger audit_app_roles after insert or update or delete on public.app_roles for each row execute function public.write_audit_row();
+
+create or replace function public.queue_flight_wallet_rewards()
+returns trigger language plpgsql security definer set search_path = public
+as $$
+begin
+  if new.status = 'Canceled' then
+    perform set_config('app.reason','Pending flight rewards voided because the flight was canceled',true);
+    update public.flight_wallet_rewards
+      set status='void'
+      where flight_id=new.id and status='pending';
+  elsif new.status = 'Ended' and old.status is distinct from new.status and old.status <> 'Canceled' then
+    insert into public.flight_wallet_rewards(flight_id,user_id,recipient_name,amount)
+    select new.id, eligible.user_id,
+      coalesce(nullif(trim(u.roblox_username),''),nullif(trim(u.discord_display_name),''),u.id::text),
+      5000
+    from (
+      select fa.user_id from public.flight_assignments fa where fa.flight_id=new.id
+      union
+      select b.user_id from public.bookings b where b.flight_id=new.id and b.status='Booked'
+    ) eligible
+    join public.users u on u.id=eligible.user_id
+    on conflict (flight_id,user_id) do nothing;
+  end if;
+  return new;
+end;
+$$;
+create trigger flights_queue_wallet_rewards after update of status on public.flights
+for each row execute function public.queue_flight_wallet_rewards();
 
 create or replace function public.queue_role_sync()
 returns trigger language plpgsql security definer set search_path = public
@@ -943,6 +990,28 @@ begin
 end;
 $$;
 
+create or replace function public.adjust_wallet_balance(target_user uuid, adjustment_amount bigint, reason text)
+returns bigint language plpgsql security definer set search_path = public
+as $$
+declare new_balance bigint;
+begin
+  if auth.uid() is null or not public.current_user_has_tier(4) then raise exception 'Full Admin tier required'; end if;
+  if adjustment_amount is null or adjustment_amount = 0 then raise exception 'Adjustment must be a non-zero whole-pound amount'; end if;
+  if coalesce(trim(reason),'') = '' then raise exception 'A reason is required'; end if;
+  if length(trim(reason)) > 300 then raise exception 'Reason must be 300 characters or fewer'; end if;
+  perform set_config('app.reason',trim(reason),true);
+  update public.users
+    set wallet_balance = wallet_balance + adjustment_amount
+    where id = target_user and wallet_balance + adjustment_amount >= 0
+    returning wallet_balance into new_balance;
+  if not found then
+    if not exists (select 1 from public.users where id = target_user) then raise exception 'User not found'; end if;
+    raise exception 'Adjustment would reduce the wallet below £0';
+  end if;
+  return new_balance;
+end;
+$$;
+
 create or replace function public.sync_discord_roles()
 returns void language plpgsql security definer set search_path = public
 as $$
@@ -1205,6 +1274,43 @@ begin
   perform set_config('app.reason',reason,true);
   update public.flights set status=new_status where id=target_flight;
   if not found then raise exception 'Flight not found'; end if;
+end;
+$$;
+
+create or replace function public.approve_flight_wallet_rewards(target_flight uuid, reason text)
+returns integer language plpgsql security definer set search_path = public
+as $$
+declare reward record; flight_status text; approved_count integer := 0;
+begin
+  if auth.uid() is null or not public.current_user_has_tier(1) then raise exception 'Flight Host tier required'; end if;
+  if coalesce(trim(reason),'') = '' then raise exception 'An approval reason is required'; end if;
+  if length(trim(reason)) > 300 then raise exception 'Reason must be 300 characters or fewer'; end if;
+  select status into flight_status from public.flights where id=target_flight for update;
+  if not found then raise exception 'Flight not found'; end if;
+  if flight_status <> 'Ended' then raise exception 'Flight must be Ended before rewards can be approved'; end if;
+  if exists (
+    select 1 from public.flight_wallet_rewards
+    where flight_id=target_flight and user_id=auth.uid() and status='pending'
+  ) then
+    raise exception 'Another Flight Host or higher must approve a batch that includes your own reward';
+  end if;
+  perform set_config('app.reason',trim(reason),true);
+  for reward in
+    select id,user_id,amount from public.flight_wallet_rewards
+    where flight_id=target_flight and status='pending'
+    order by user_id
+    for update
+  loop
+    update public.users set wallet_balance=wallet_balance+reward.amount where id=reward.user_id;
+    if not found then raise exception 'Reward recipient no longer exists'; end if;
+    update public.flight_wallet_rewards
+      set status='approved',approved_by=auth.uid(),approved_at=now(),approval_reason=trim(reason)
+      where id=reward.id and status='pending';
+    if not found then raise exception 'Reward batch changed during approval; retry'; end if;
+    approved_count := approved_count + 1;
+  end loop;
+  if approved_count=0 then raise exception 'No pending rewards are available for this flight'; end if;
+  return approved_count;
 end;
 $$;
 
@@ -1650,6 +1756,7 @@ alter table public.user_roles enable row level security;
 alter table public.system_settings enable row level security;
 alter table public.flights enable row level security;
 alter table public.flight_assignments enable row level security;
+alter table public.flight_wallet_rewards enable row level security;
 alter table public.ticket_inventory enable row level security;
 alter table public.class_unlocks enable row level security;
 alter table public.bookings enable row level security;
@@ -1679,6 +1786,7 @@ create policy "Tier four manages settings" on public.system_settings for all usi
 create policy "Flights public read" on public.flights for select using (true);
 create policy "Tier one manages flights" on public.flights for all using (public.current_user_has_tier(1)) with check (public.current_user_has_tier(1));
 create policy "Flight Host crew assignments read" on public.flight_assignments for select using (public.current_user_has_tier(1));
+create policy "Flight hosts read wallet reward queue" on public.flight_wallet_rewards for select using (public.current_user_has_tier(1));
 create policy "Inventory self or staff read" on public.ticket_inventory for select using (user_id=auth.uid() or public.current_user_has_tier(3));
 create policy "VIP membership self or staff read" on public.vip_memberships for select using (user_id=auth.uid() or public.current_user_has_tier(3));
 create policy "Class unlock self read" on public.class_unlocks for select using (user_id=auth.uid() or public.current_user_has_tier(3));
@@ -1703,6 +1811,8 @@ grant select on public.ranks, public.app_roles, public.system_settings, public.f
 grant select on public.users, public.user_roles, public.ticket_inventory, public.class_unlocks, public.bookings,
   public.clock_sessions, public.applications, public.payout_receipts, public.private_jet_requests, public.aircraft_licenses,
   public.vip_memberships, public.flight_assignments to authenticated;
+revoke all on public.flight_wallet_rewards from anon, authenticated;
+grant select on public.flight_wallet_rewards to authenticated;
 grant select on public.audit_logs to authenticated;
 revoke execute on function public.bot_sync_discord_member(text,text[],text),
   public.bot_claim_reward(text,text), public.bot_transfer_wallet(text,text,bigint),
@@ -1718,6 +1828,7 @@ revoke execute on function public.submit_application(text,jsonb), public.book_fl
   public.purchase_store_item(text,text), public.claim_vip_reward(), public.clock_in(uuid), public.clock_out(),
   public.review_application(uuid,text,text), public.cancel_flight(uuid,text),
   public.mark_paid(uuid,text), public.set_user_pay_rate(uuid,numeric,text),
+  public.adjust_wallet_balance(uuid,bigint,text),
   public.sync_discord_roles(), public.sync_user_roles(uuid), public.create_flight(jsonb),
   public.set_flight_status(uuid,text,text), public.set_flight_host_info(uuid,text,text), public.set_application_open(text,boolean,text),
   public.set_system_setting(text,jsonb,text), public.manage_employee(uuid,text,text,text),
@@ -1726,10 +1837,13 @@ revoke execute on function public.submit_application(text,jsonb), public.book_fl
   public.get_licensed_pilots(text),public.get_flight_crew_candidates(text),public.set_flight_assignments(uuid,jsonb,text),
   public.search_audit_logs(text,integer,integer)
   from public, anon, authenticated;
+revoke all on function public.queue_flight_wallet_rewards() from public, anon, authenticated;
+revoke execute on function public.approve_flight_wallet_rewards(uuid,text) from public, anon, authenticated;
 grant execute on function public.submit_application(text,jsonb), public.book_flight(uuid,text),
   public.purchase_store_item(text,text), public.claim_vip_reward(), public.clock_in(uuid), public.clock_out(),
   public.review_application(uuid,text,text), public.cancel_flight(uuid,text),
   public.mark_paid(uuid,text), public.set_user_pay_rate(uuid,numeric,text),
+  public.adjust_wallet_balance(uuid,bigint,text),
   public.sync_discord_roles(), public.sync_user_roles(uuid), public.create_flight(jsonb),
   public.set_flight_status(uuid,text,text), public.set_flight_host_info(uuid,text,text), public.set_application_open(text,boolean,text),
   public.set_system_setting(text,jsonb,text), public.manage_employee(uuid,text,text,text),
@@ -1738,6 +1852,7 @@ grant execute on function public.submit_application(text,jsonb), public.book_fli
   public.get_licensed_pilots(text),public.get_flight_crew_candidates(text),public.set_flight_assignments(uuid,jsonb,text),
   public.search_audit_logs(text,integer,integer)
   to authenticated;
+grant execute on function public.approve_flight_wallet_rewards(uuid,text) to authenticated;
 revoke execute on function public.refresh_flight_crew_roster(uuid), public.replace_flight_crew(uuid,jsonb,text)
   from public, anon, authenticated;
 revoke execute on function public.get_bot_health() from public, anon;

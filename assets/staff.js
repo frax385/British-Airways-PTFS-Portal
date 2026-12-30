@@ -162,12 +162,13 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
   async function renderFlights() {
     const flightClasses = ["Economy", "Premium Economy", "Business", "First Class"];
-    const [flightResult, jetResult, directoryResult] = await Promise.all([
+    const [flightResult, jetResult, directoryResult, rewardsResult] = await Promise.all([
       db.from("flights").select("id,flight_number,route_code,origin,destination,aircraft,aircraft_arrival_time,required_license,departure_at,flight_date,display_time,gate,boarding_begins,boarding_ends,status,passenger_capacity,class_availability").order("departure_at", { ascending: false }).limit(50),
       db.from("private_jet_requests").select("id,user_id,jet_name,requested_at").eq("status","Pending").order("requested_at"),
-      db.rpc("get_staff_directory")
+      db.rpc("get_staff_directory"),
+      db.from("flight_wallet_rewards").select("id,flight_id,user_id,recipient_name,amount,flights(flight_number,origin,destination)").eq("status","pending").order("created_at")
     ]);
-    const error = flightResult.error || jetResult.error || directoryResult.error;
+    const error = flightResult.error || jetResult.error || directoryResult.error || rewardsResult.error;
     if (error) return fail(error);
     const flights = flightResult.data;
     const assignmentResult = flights.length
@@ -176,6 +177,25 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (assignmentResult.error) return fail(assignmentResult.error);
     const assignments = assignmentResult.data || [];
     const directory = Object.fromEntries(directoryResult.data.map(person=>[person.user_id,person]));
+    const rewardBatches = new Map();
+    for (const reward of rewardsResult.data || []) {
+      if (!rewardBatches.has(reward.flight_id)) rewardBatches.set(reward.flight_id, { flight: reward.flights, recipients: [] });
+      rewardBatches.get(reward.flight_id).recipients.push(reward);
+    }
+    const rewardMarkup = rewardBatches.size
+      ? [...rewardBatches.entries()].map(([flightId,batch]) => {
+        const total = batch.recipients.reduce((sum,reward) => sum + Number(reward.amount),0);
+        const isRecipient = batch.recipients.some(reward => reward.user_id === session.user.id);
+        const flightName = batch.flight
+          ? `${batch.flight.flight_number} · ${batch.flight.origin} → ${batch.flight.destination}`
+          : "Completed flight";
+        return `<article class="card stack"><div><p class="eyebrow">Post-flight wallet rewards</p><h3>${escapeHtml(flightName)}</h3>
+          <p>${batch.recipients.length} eligible member(s) · £5,000 each · £${total.toLocaleString("en-GB")} total</p></div>
+          <ul>${batch.recipients.map(reward => `<li>${escapeHtml(reward.recipient_name)} · £${Number(reward.amount).toLocaleString("en-GB")}</li>`).join("")}</ul>
+          <button class="button primary" data-approve-wallet-rewards="${escapeHtml(flightId)}" ${isRecipient ? "disabled" : ""}>Approve reward batch</button>
+          ${isRecipient ? '<p class="muted">Another Flight Host or higher must approve because you are eligible for this reward.</p>' : ""}</article>`;
+      }).join("")
+      : '<article class="card empty-state"><strong>No rewards awaiting approval</strong>When an ended flight has eligible crew or booked passengers, its reward batch will appear here.</article>';
     const crewRoles = [
       { key: "pilots", label: "Pilots", role: "pilot" },
       { key: "atc", label: "Air Traffic Control", role: "atc" },
@@ -212,6 +232,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         return `<tr data-flight-row="${f.id}"><td><strong>${escapeHtml(f.flight_number)}</strong></td><td>${escapeHtml(f.route_code || `${f.origin} → ${f.destination}`)}<br><small>${escapeHtml(f.aircraft)} · ${escapeHtml(cabins.join(", ") || "No cabins")}</small></td><td class="tabular-nums">${new Date(f.departure_at).toLocaleString()}</td><td><span class="status-pill status-${f.status.toLowerCase().replace(/\s+/g,"-")}">${escapeHtml(f.status)}</span></td><td><button class="button" data-manifest="${f.id}">Manifest</button></td><td><div class="table-actions"><button class="button" data-load-crew="${f.id}">Edit crew</button><select data-status="${f.id}" aria-label="New status for ${escapeHtml(f.flight_number)}">${["Scheduled","Boarding","Departing","In Air","Landed","Ended","Canceled"].map(s => `<option${s===f.status?" selected":""}>${s}</option>`).join("")}</select><button class="button" data-set-status="${f.id}">Update</button></div></td></tr>`;
       }).join("") || '<tr><td colspan="6"><div class="empty-state">No flights have been scheduled.</div></td></tr>'}
       </tbody></table></div>
+      <article class="card stack"><div><p class="eyebrow">Approval queue</p><h2>Post-flight £5,000 rewards</h2><p class="muted">Review eligible crew and booked passengers. Rewards are paid only after approval.</p></div>${rewardMarkup}</article>
       <article class="card"><h2>Private jet charter requests</h2>${jetResult.data.map(item=>`<p>${escapeHtml(item.jet_name)} · ${escapeHtml(directory[item.user_id]?.roblox_username||directory[item.user_id]?.discord_display_name||"Customer")} <button class="button" data-claim-jet="${item.id}">Claim</button></p>`).join("")||"No requests."}</article>`;
     async function refreshCrew(prefix, requiredLicense, selectedAssignments) {
       const { data: candidates, error: candidateError } = await db.rpc("get_flight_crew_candidates", { required_aircraft: requiredLicense || "" });
@@ -308,6 +329,20 @@ document.addEventListener("DOMContentLoaded", async () => {
       const { error: rpcError } = await db.rpc("set_flight_status", { target_flight: button.dataset.setStatus, new_status: status, reason });
       if (rpcError) return fail(rpcError);
       success("Flight status updated."); renderFlights();
+    });
+    output.querySelectorAll("[data-approve-wallet-rewards]").forEach(button => button.onclick = async () => {
+      const reason=prompt("Reason for approving this wallet reward batch:");
+      if(reason===null)return;
+      if(!reason.trim())return showMessage(qs("#staff-message"),"An approval reason is required.",true);
+      if(!window.confirm("Approve £5,000 for each eligible member in this flight's reward batch? The payout will be recorded in the audit log."))return;
+      button.disabled=true;
+      const {data:approvedCount,error:approvalError}=await db.rpc("approve_flight_wallet_rewards",{
+        target_flight:button.dataset.approveWalletRewards,
+        reason:reason.trim()
+      });
+      if(approvalError){button.disabled=false;return fail(approvalError);}
+      success(`Wallet rewards approved for ${Number(approvedCount)} member(s).`);
+      renderFlights();
     });
     output.querySelectorAll("[data-manifest]").forEach(button => button.onclick = async () => {
       const [{ data, error: manifestError }, { data: directory, error: directoryError }] = await Promise.all([
@@ -413,12 +448,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   }
   async function renderSettings() {
-    const [{data:settings,error}, {data:flights,error:flightError}, {data:healthRows,error:healthError}] = await Promise.all([
+    const [{data:settings,error}, {data:flights,error:flightError}, {data:healthRows,error:healthError}, {data:walletUsers,error:walletUsersError}] = await Promise.all([
       db.from("system_settings").select("setting_key,setting_value,description").order("setting_key"),
       db.from("flights").select("id,flight_number,origin,destination,departure_at,status,host_info").order("departure_at",{ascending:false}).limit(50),
-      db.rpc("get_bot_health")
+      db.rpc("get_bot_health"),
+      db.from("users").select("id,discord_display_name,roblox_username,wallet_balance").order("discord_display_name")
     ]);
-    if(error || flightError || healthError)return fail(error || flightError || healthError);
+    if(error || flightError || healthError || walletUsersError)return fail(error || flightError || healthError || walletUsersError);
     const health = healthRows?.[0];
     const groups = [
       { title: "Payroll & rank rates", matches: key => key === "base_robux_rate" || key === "rank_rates" },
@@ -430,13 +466,25 @@ document.addEventListener("DOMContentLoaded", async () => {
       const entries = settings.filter(item => group.matches(item.setting_key));
       return entries.length ? `<article class="card setting-group"><div><p class="eyebrow">System variables</p><h2>${group.title}</h2></div>${entries.map(item=>`<div class="field setting-field"><label>${escapeHtml(item.setting_key)}<small>${escapeHtml(item.description)}</small></label><textarea data-setting="${escapeHtml(item.setting_key)}" spellcheck="false">${escapeHtml(JSON.stringify(item.setting_value))}</textarea></div>`).join("")}</article>` : "";
     }).join("");
+    const walletUserOptions = walletUsers.map(user => {
+      const name = user.roblox_username || user.discord_display_name || user.id;
+      const balance = Number(user.wallet_balance || 0).toLocaleString("en-GB");
+      return `<option value="${user.id}">${escapeHtml(name)} · £${balance}</option>`;
+    }).join("");
+    const walletAdjustmentMarkup = `<article class="card stack">
+      <div><p class="eyebrow">Wallet controls</p><h2>Manual £ wallet adjustment</h2>
+      <p class="muted">Positive amounts add wallet funds; negative amounts deduct them. The balance cannot go below £0. Every adjustment requires a reason and is added to the audit log.</p></div>
+      <div class="form-grid"><div class="field"><label for="wallet-target">Member</label><select id="wallet-target" ${walletUsers.length ? "" : "disabled"}>${walletUserOptions}</select></div>
+      <div class="field"><label for="wallet-adjustment">Amount in whole pounds</label><input id="wallet-adjustment" type="number" step="1" placeholder="Example: 500 or -100"></div>
+      <div class="field"><label for="wallet-reason">Reason</label><input id="wallet-reason" maxlength="300" placeholder="Required audit note"></div></div>
+      <button id="adjust-wallet" class="button primary" ${walletUsers.length ? "" : "disabled"}>Apply adjustment</button></article>`;
     const flightInfoMarkup = flights.length ? flights.map(flight => `<div class="flight-info-editor" data-host-flight="${flight.id}">
       <div class="flight-info-heading"><strong>${escapeHtml(flight.flight_number)} · ${escapeHtml(flight.origin)} → ${escapeHtml(flight.destination)}</strong><small>${escapeHtml(flight.status)} · ${new Date(flight.departure_at).toLocaleString()}</small></div>
       <div class="field"><label>Public flight-card information</label><textarea data-host-info maxlength="1000" placeholder="Example: Boarding closes in 3 hours · 3 more crew members wanted">${escapeHtml(flight.host_info || "")}</textarea></div>
       <div class="setting-footer"><div class="field"><label>Reason for this change</label><input data-host-info-reason placeholder="Required audit note"></div><button class="button primary" data-save-host-info>Save flight information</button></div>
     </div>`).join("") : '<div class="empty-state">No flights are available to annotate yet.</div>';
     output.innerHTML=`<article class="card stack bot-health-card"><div class="card-heading"><div><p class="eyebrow">Live integration</p><h2>Discord bot & sync health</h2><p class="muted">Queue counts include pending and currently processing jobs.</p></div><button id="refresh-bot-health" class="button">Refresh</button></div><div id="bot-health-content"></div></article>
-      <div class="settings-grid">${settingsMarkup}</div>
+      ${walletAdjustmentMarkup}<div class="settings-grid">${settingsMarkup}</div>
       <article class="card setting-footer"><div class="field"><label for="settings-reason">Reason for changes</label><input id="settings-reason" placeholder="Required audit note"></div><button id="save-settings" class="button primary">Save all settings</button><button id="manual-sync" class="button">Resync Discord roles</button></article>
       <article class="card stack"><div><p class="eyebrow">Flight-host messaging</p><h2>Public flight information</h2><p class="muted">This text appears on the selected flight’s public detail card. Full Admin only.</p></div>${flightInfoMarkup}</article>
       <article class="card table-wrap audit-card"><div class="audit-heading"><div><p class="eyebrow">Accountability</p><h2>Audit log</h2></div><input id="audit-search" placeholder="Search all changes" aria-label="Search audit log"></div><table><thead><tr><th>Time</th><th>Actor</th><th>Target</th><th>Field</th><th>Before → after</th><th>Reason</th></tr></thead><tbody id="audit-rows"><tr><td colspan="6"><div class="skeleton-row"></div></td></tr></tbody></table><div class="audit-load"><button id="audit-more" class="button" hidden>Load more</button></div></article>`;
@@ -455,6 +503,29 @@ document.addEventListener("DOMContentLoaded", async () => {
       </div>${data?.latest_error ? `<p class="bot-health-error"><strong>Latest sync error:</strong> ${escapeHtml(data.latest_error)}</p>` : ""}`;
     }
     renderBotHealth(health);
+    qs("#adjust-wallet").onclick=async()=>{
+      const targetUser=qs("#wallet-target").value;
+      const amount=Number(qs("#wallet-adjustment").value);
+      const reason=qs("#wallet-reason").value.trim();
+      if(!targetUser)return showMessage(qs("#staff-message"),"Choose a member.",true);
+      if(!Number.isSafeInteger(amount)||amount===0)return showMessage(qs("#staff-message"),"Enter a non-zero whole-pound amount.",true);
+      if(!reason)return showMessage(qs("#staff-message"),"Reason is required.",true);
+      const target=walletUsers.find(user=>user.id===targetUser);
+      const targetName=target?.roblox_username||target?.discord_display_name||"this member";
+      const action=amount>0?`add £${amount.toLocaleString("en-GB")} to`:`deduct £${Math.abs(amount).toLocaleString("en-GB")} from`;
+      if(!window.confirm(`Confirm ${action} ${targetName}'s wallet? This action will be recorded in the audit log.`))return;
+      const button=qs("#adjust-wallet");
+      button.disabled=true;
+      const {data:newBalance,error:adjustError}=await db.rpc("adjust_wallet_balance",{
+        target_user:targetUser,
+        adjustment_amount:amount,
+        reason
+      });
+      button.disabled=false;
+      if(adjustError)return fail(adjustError);
+      success(`${targetName}'s wallet updated. New balance: £${Number(newBalance).toLocaleString("en-GB")}.`);
+      renderSettings();
+    };
     qs("#refresh-bot-health").onclick = async () => {
       const button = qs("#refresh-bot-health");
       button.disabled = true;
