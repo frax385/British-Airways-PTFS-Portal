@@ -1,0 +1,1759 @@
+-- British Airways PTFS portal schema.
+-- Apply once to a new Supabase project using the SQL editor.
+
+create extension if not exists pgcrypto;
+
+create table public.ranks (
+  id uuid primary key default gen_random_uuid(),
+  rank_key text not null unique,
+  display_name text not null,
+  hourly_robux_rate numeric(10,2) not null default 50 check (hourly_robux_rate >= 0),
+  discord_role_id text,
+  department_key text not null default '',
+  sort_order integer not null default 0,
+  created_at timestamptz not null default now()
+);
+
+create table public.app_roles (
+  id uuid primary key default gen_random_uuid(),
+  role_key text not null unique,
+  display_name text not null,
+  discord_role_id text,
+  staff_tier smallint not null default 0 check (staff_tier between 0 and 4),
+  employee_role boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create table public.users (
+  id uuid primary key references auth.users(id) on delete cascade,
+  discord_user_id text unique,
+  discord_display_name text,
+  discord_avatar_url text,
+  roblox_username text,
+  rank_id uuid references public.ranks(id) on delete set null,
+  wallet_balance bigint not null default 0 check (wallet_balance >= 0),
+  robux_owed numeric(12,2) not null default 0 check (robux_owed >= 0),
+  total_robux_earned numeric(12,2) not null default 0 check (total_robux_earned >= 0),
+  custom_robux_rate numeric(10,2) check (custom_robux_rate is null or custom_robux_rate >= 0),
+  total_flight_minutes bigint not null default 0 check (total_flight_minutes >= 0),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table public.user_roles (
+  user_id uuid not null references public.users(id) on delete cascade,
+  role_id uuid not null references public.app_roles(id) on delete cascade,
+  source text not null default 'website' check (source in ('website','discord','admin')),
+  granted_by uuid references public.users(id) on delete set null,
+  granted_at timestamptz not null default now(),
+  primary key (user_id, role_id)
+);
+
+create table public.system_settings (
+  setting_key text primary key,
+  setting_value jsonb not null,
+  description text not null default '',
+  updated_by uuid references public.users(id) on delete set null,
+  updated_at timestamptz not null default now()
+);
+
+create table public.flights (
+  id uuid primary key default gen_random_uuid(),
+  legacy_flycorex_id text unique,
+  flight_number text not null unique,
+  route_code text not null default '',
+  aircraft_arrival_time text not null default '',
+  origin text not null,
+  destination text not null,
+  aircraft text not null,
+  escorts text not null default '',
+  pilots text not null default '',
+  atc text not null default '',
+  ground_ops text not null default '',
+  cabin_crew text not null default '',
+  coast_guards text not null default '',
+  airport_workers text not null default '',
+  required_license text not null,
+  departure_at timestamptz not null,
+  flight_date text not null default '',
+  display_time text not null default '',
+  gate text not null default '',
+  boarding_begins text not null default '',
+  boarding_ends text not null default '',
+  status text not null default 'Scheduled'
+    check (status in ('Scheduled','Boarding','Departing','In Air','Landed','Ended','Canceled')),
+  host_user_id uuid references public.users(id) on delete set null,
+  pilot_user_id uuid references public.users(id) on delete set null,
+  discord_guild_id text,
+  discord_channel_id text,
+  discord_message_id text,
+  passenger_capacity integer not null default 100 check (passenger_capacity > 0),
+  class_availability jsonb not null default '{"Economy":true,"Premium Economy":true,"Business":true,"First Class":true}'::jsonb,
+  notes text not null default '',
+  host_info text not null default '',
+  legacy_payload jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table public.flight_assignments (
+  flight_id uuid not null references public.flights(id) on delete cascade,
+  user_id uuid not null references public.users(id) on delete cascade,
+  department_key text not null check (department_key in (
+    'pilots','atc','ground_operations','cabin_crew','escorts','coast_guards','airport_workers'
+  )),
+  assignment_order integer not null check (assignment_order > 0),
+  assigned_by uuid references public.users(id) on delete set null,
+  assigned_at timestamptz not null default now(),
+  primary key (flight_id,user_id,department_key),
+  unique (flight_id,department_key,assignment_order)
+);
+create index flight_assignments_user_idx on public.flight_assignments(user_id,department_key);
+
+create table public.flight_sync_queue (
+  id bigint generated always as identity primary key,
+  flight_id uuid not null references public.flights(id) on delete cascade,
+  status text not null default 'pending' check (status in ('pending','processing','done','failed')),
+  attempts integer not null default 0,
+  error_message text,
+  created_at timestamptz not null default now(),
+  processing_at timestamptz,
+  processed_at timestamptz
+);
+create index flight_sync_pending_idx on public.flight_sync_queue(status, id) where status='pending';
+
+create table public.bot_heartbeats (
+  bot_key text primary key,
+  heartbeat_at timestamptz not null,
+  discord_guild_id text not null,
+  discord_connected boolean not null default false,
+  poll_interval_seconds integer not null check (poll_interval_seconds >= 5)
+);
+
+create table public.flycorex_migration_archive (
+  source_table text not null check (source_table in ('flights','bookings','audit_log')),
+  source_key text not null,
+  payload jsonb not null,
+  archived_at timestamptz not null default now(),
+  primary key (source_table, source_key)
+);
+
+create or replace function public.enqueue_flight_sync()
+returns trigger language plpgsql set search_path = public
+as $$
+begin
+  if tg_op = 'INSERT' then
+    insert into public.flight_sync_queue(flight_id) values(new.id);
+  elsif row(new.flight_number,new.route_code,new.aircraft_arrival_time,new.origin,new.destination,new.aircraft,new.escorts,new.pilots,new.atc,
+            new.ground_ops,new.cabin_crew,new.coast_guards,new.airport_workers,new.required_license,new.departure_at,
+            new.flight_date,new.display_time,new.gate,new.boarding_begins,new.boarding_ends,new.status,new.host_info,
+            new.passenger_capacity,new.class_availability)
+        is distinct from
+        row(old.flight_number,old.route_code,old.aircraft_arrival_time,old.origin,old.destination,old.aircraft,old.escorts,old.pilots,old.atc,
+            old.ground_ops,old.cabin_crew,old.coast_guards,old.airport_workers,old.required_license,old.departure_at,
+            old.flight_date,old.display_time,old.gate,old.boarding_begins,old.boarding_ends,old.status,old.host_info,
+            old.passenger_capacity,old.class_availability) then
+    insert into public.flight_sync_queue(flight_id) values(new.id);
+  end if;
+  return new;
+end;
+$$;
+create trigger flights_queue_discord_sync after insert or update on public.flights
+for each row execute function public.enqueue_flight_sync();
+
+create or replace function public.enqueue_booking_flight_sync()
+returns trigger language plpgsql set search_path = public
+as $$
+begin
+  if tg_op = 'DELETE' then
+    insert into public.flight_sync_queue(flight_id) values(old.flight_id);
+    return old;
+  end if;
+  insert into public.flight_sync_queue(flight_id) values(new.flight_id);
+  return new;
+end;
+$$;
+
+create table public.ticket_inventory (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.users(id) on delete cascade,
+  ticket_kind text not null check (ticket_kind in ('class','charter')),
+  ticket_name text not null,
+  expires_at timestamptz,
+  purchased_at timestamptz not null default now(),
+  used_at timestamptz,
+  expiry_role_sync_queued_at timestamptz,
+  booking_id uuid,
+  check ((ticket_kind = 'class' and ticket_name in ('Economy','Premium Economy','Business','First Class'))
+      or (ticket_kind = 'charter'))
+);
+create index ticket_inventory_available_idx
+  on public.ticket_inventory(user_id, ticket_name, expires_at)
+  where used_at is null;
+
+create table public.class_unlocks (
+  user_id uuid not null references public.users(id) on delete cascade,
+  class_name text not null check (class_name in ('Economy','Premium Economy','Business','First Class','Private Jet Exclusive')),
+  unlocked_at timestamptz not null default now(),
+  primary key (user_id, class_name)
+);
+create or replace function public.enqueue_class_unlock_role_sync()
+returns trigger language plpgsql security definer set search_path = public
+as $$
+begin
+  insert into public.role_sync_queue(user_id,role_key,action)
+  values (case when tg_op='DELETE' then old.user_id else new.user_id end,
+          'class:' || case when tg_op='DELETE' then old.class_name else new.class_name end,'sync');
+  if tg_op='DELETE' then return old; end if;
+  return new;
+end;
+$$;
+create trigger class_unlocks_queue_role_sync after insert or delete on public.class_unlocks
+for each row execute function public.enqueue_class_unlock_role_sync();
+
+create table public.bookings (
+  id uuid primary key default gen_random_uuid(),
+  flight_id uuid not null references public.flights(id) on delete cascade,
+  user_id uuid not null references public.users(id) on delete cascade,
+  ticket_id uuid references public.ticket_inventory(id) on delete set null,
+  ticket_class text not null,
+  seat_number text not null,
+  boarding_code text not null unique default upper(substr(encode(gen_random_bytes(6),'hex'),1,8)),
+  status text not null default 'Booked' check (status in ('Booked','Canceled','Refunded','Flown')),
+  booked_at timestamptz not null default now(),
+  canceled_at timestamptz,
+  unique (flight_id, user_id),
+  unique (flight_id, seat_number)
+);
+create trigger bookings_queue_discord_sync after insert or update or delete on public.bookings
+for each row execute function public.enqueue_booking_flight_sync();
+
+create or replace function public.enqueue_inventory_role_sync()
+returns trigger language plpgsql security definer set search_path = public
+as $$
+declare old_key text; new_key text;
+begin
+  if tg_op <> 'INSERT' then
+    old_key := case when old.ticket_kind='class' then 'ticket:' else 'charter:' end || old.ticket_name;
+    insert into public.role_sync_queue(user_id,role_key,action) values(old.user_id,old_key,'sync');
+  end if;
+  if tg_op <> 'DELETE' then
+    new_key := case when new.ticket_kind='class' then 'ticket:' else 'charter:' end || new.ticket_name;
+    if tg_op='INSERT' then
+      insert into public.role_sync_queue(user_id,role_key,action) values(new.user_id,new_key,'sync');
+    elsif new.user_id is distinct from old.user_id or new_key is distinct from old_key then
+      insert into public.role_sync_queue(user_id,role_key,action) values(new.user_id,new_key,'sync');
+    end if;
+  end if;
+  if tg_op='DELETE' then return old; end if;
+  return new;
+end;
+$$;
+create trigger ticket_inventory_queue_role_sync after insert or delete or update of used_at,expires_at,user_id,ticket_kind,ticket_name
+on public.ticket_inventory for each row execute function public.enqueue_inventory_role_sync();
+
+create or replace function public.enqueue_flight_booked_role_sync()
+returns trigger language plpgsql security definer set search_path = public
+as $$
+begin
+  if tg_op <> 'INSERT' then
+    insert into public.role_sync_queue(user_id,role_key,action) values(old.user_id,'flight_booked','sync');
+  end if;
+  if tg_op='INSERT' then
+    insert into public.role_sync_queue(user_id,role_key,action) values(new.user_id,'flight_booked','sync');
+  elsif tg_op='UPDATE' and new.user_id is distinct from old.user_id then
+    insert into public.role_sync_queue(user_id,role_key,action) values(new.user_id,'flight_booked','sync');
+  end if;
+  if tg_op='DELETE' then return old; end if;
+  return new;
+end;
+$$;
+create trigger bookings_queue_flight_booked_role_sync after insert or delete or update of user_id,status,flight_id
+on public.bookings for each row execute function public.enqueue_flight_booked_role_sync();
+
+alter table public.ticket_inventory
+  add constraint ticket_inventory_booking_fk foreign key (booking_id) references public.bookings(id) on delete set null;
+
+create table public.clock_sessions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.users(id) on delete cascade,
+  flight_id uuid references public.flights(id) on delete set null,
+  clocked_in_at timestamptz not null default now(),
+  clocked_out_at timestamptz,
+  minutes_worked integer,
+  effective_robux_rate numeric(10,2),
+  robux_earned numeric(12,2),
+  adjusted_by uuid references public.users(id) on delete set null,
+  adjustment_reason text,
+  created_at timestamptz not null default now(),
+  check (clocked_out_at is null or clocked_out_at >= clocked_in_at)
+);
+create unique index one_open_shift_per_user on public.clock_sessions(user_id) where clocked_out_at is null;
+create index clock_sessions_open_flight_idx on public.clock_sessions(flight_id) where clocked_out_at is null;
+
+create table public.applications (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.users(id) on delete cascade,
+  application_role text not null check (application_role in (
+    'Pilot','Air Traffic Control (ATC)','Ground Operations','Flight Attendant',
+    'Escort Pilot','Coast Guard','Boarding Agent')),
+  answers jsonb not null default '{}'::jsonb,
+  status text not null default 'Pending' check (status in ('Pending','Interview','Accepted','Denied')),
+  reviewer_id uuid references public.users(id) on delete set null,
+  reviewer_notes text,
+  submitted_at timestamptz not null default now(),
+  reviewed_at timestamptz,
+  reapply_after timestamptz
+);
+create index applications_pending_idx on public.applications(status, submitted_at);
+
+create table public.role_sync_queue (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references public.users(id) on delete cascade,
+  role_key text not null,
+  action text not null check (action in ('add','remove','sync')),
+  source text not null default 'website' check (source in ('website','discord','admin')),
+  status text not null default 'pending' check (status in ('pending','processing','done','failed')),
+  attempts integer not null default 0,
+  error_message text,
+  created_at timestamptz not null default now(),
+  processing_at timestamptz,
+  processed_at timestamptz
+);
+create index role_sync_queue_pending_idx on public.role_sync_queue(id) where status = 'pending';
+
+create table public.vip_memberships (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.users(id) on delete cascade,
+  purchased_at timestamptz not null default now(),
+  expires_at timestamptz not null,
+  last_claim_at timestamptz,
+  total_earned bigint not null default 0 check (total_earned >= 0),
+  expiry_role_sync_queued_at timestamptz
+);
+create index vip_memberships_user_expiry_idx on public.vip_memberships(user_id, expires_at desc);
+
+create or replace function public.enqueue_vip_role_sync()
+returns trigger language plpgsql security definer set search_path = public
+as $$
+begin
+  insert into public.role_sync_queue(user_id,role_key,action)
+  values (new.user_id,'vip','sync');
+  return new;
+end;
+$$;
+create trigger vip_memberships_queue_role_sync after insert or update of expires_at
+on public.vip_memberships for each row execute function public.enqueue_vip_role_sync();
+
+create table public.payout_receipts (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.users(id) on delete restrict,
+  amount numeric(12,2) not null check (amount >= 0),
+  paid_by uuid references public.users(id) on delete set null,
+  note text not null default '',
+  paid_at timestamptz not null default now()
+);
+
+create table public.audit_logs (
+  id bigint generated always as identity primary key,
+  actor_user_id uuid references public.users(id) on delete set null,
+  occurred_at timestamptz not null default now(),
+  target_type text not null,
+  target_id text,
+  field_changed text not null,
+  old_value jsonb,
+  new_value jsonb,
+  reason_note text not null default ''
+);
+create index audit_logs_search_idx on public.audit_logs(occurred_at desc, target_type, target_id);
+
+create table public.private_jet_requests (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.users(id) on delete cascade,
+  ticket_id uuid references public.ticket_inventory(id) on delete set null,
+  jet_name text not null,
+  status text not null default 'Pending' check (status in ('Pending','Claimed','Completed','Canceled')),
+  claimed_by uuid references public.users(id) on delete set null,
+  requested_at timestamptz not null default now(),
+  claimed_at timestamptz
+);
+
+create table public.aircraft_licenses (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.users(id) on delete cascade,
+  aircraft text not null,
+  granted_by uuid references public.users(id) on delete set null,
+  granted_at timestamptz not null default now(),
+  unique (user_id, aircraft)
+);
+
+create table public.bot_economy_cooldowns (
+  discord_user_id text not null,
+  action text not null check (action in ('work','daily')),
+  last_used_at timestamptz not null,
+  primary key (discord_user_id, action)
+);
+
+create or replace view public.open_shift_review as
+select cs.id, cs.user_id, cs.flight_id, cs.clocked_in_at,
+  extract(epoch from (now()-cs.clocked_in_at))/3600 >
+    coalesce((select (setting_value #>> '{}')::numeric from public.system_settings where setting_key='shift_safety_cap_hours'),3) as over_safety_cap
+from public.clock_sessions cs where cs.clocked_out_at is null;
+
+insert into public.ranks (rank_key,display_name,hourly_robux_rate,department_key,sort_order) values
+  ('trial_pilot','Trial Pilot',50,'pilot',10),('junior_pilot','Junior Pilot',60,'pilot',20),
+  ('pilot','Pilot',75,'pilot',30),('senior_pilot','Senior Pilot',90,'pilot',40),('lead_pilot','Lead Pilot',110,'pilot',50),
+  ('trial_air_traffic_control','Trial Air Traffic Control',50,'atc',10),
+  ('junior_air_traffic_control','Junior Air Traffic Control',60,'atc',20),
+  ('air_traffic_control','Air Traffic Control',75,'atc',30),
+  ('senior_air_traffic_control','Senior Air Traffic Control',90,'atc',40),
+  ('lead_air_traffic_control','Lead Air Traffic Control',110,'atc',50),
+  ('trial_ground_operator','Trial Ground Operator',50,'ground_operations',10),
+  ('junior_ground_operator','Junior Ground Operator',60,'ground_operations',20),
+  ('ground_operator','Ground Operator',75,'ground_operations',30),
+  ('senior_ground_operator','Senior Ground Operator',90,'ground_operations',40),
+  ('lead_ground_operator','Lead Ground Operator',110,'ground_operations',50),
+  ('trial_flight_attendant','Trial Flight Attendant',50,'flight_attendant',10),
+  ('junior_flight_attendant','Junior Flight Attendant',60,'flight_attendant',20),
+  ('flight_attendant','Flight Attendant',75,'flight_attendant',30),
+  ('senior_flight_attendant','Senior Flight Attendant',90,'flight_attendant',40),
+  ('lead_flight_attendant','Lead Flight Attendant',110,'flight_attendant',50),
+  ('trial_escort_pilot','Trial Escort Pilot',50,'escort_pilot',10),
+  ('junior_escort_pilot','Junior Escort Pilot',60,'escort_pilot',20),
+  ('lead_escort_pilot','Lead Escort Pilot',110,'escort_pilot',50)
+on conflict (rank_key) do nothing;
+insert into public.app_roles (role_key, display_name, staff_tier, employee_role) values
+  ('pilot','Pilot',0,true),('atc','Air Traffic Control (ATC)',0,true),
+  ('ground_operations','Ground Operations',0,true),('flight_attendant','Flight Attendant',0,true),
+  ('escort_pilot','Escort Pilot',0,true),('coast_guard','Coast Guard',0,true),
+  ('boarding_agent','Boarding Agent',0,true),('airport_worker','Airport Worker',0,true),
+  ('employee','Employee',0,true),
+  ('staff','Staff',0,false),('employee_portal_registered','Employee Portal - Registered',0,false),
+  ('flight_booked','Flight Booked',0,false),('vip','VIP',0,false),('trusted','Trusted',0,false),
+  ('certified','Certified',0,false),('certified_pilot_trainer','Certified Pilot Trainer',0,false),
+  ('advertised_content_creator','Advertised Content Creator',0,false),
+  ('flight_host','Flight Host',1,false),
+  ('hr','HR / Applications',2,false),('employee_manager','Employee Management',3,false),
+  ('full_admin','Full Admin',4,false)
+on conflict (role_key) do nothing;
+insert into public.system_settings (setting_key, setting_value, description) values
+  ('base_robux_rate','50'::jsonb,'Fallback hourly Robux rate'),
+  ('rank_rates','{"trial_pilot":50,"junior_pilot":60,"pilot":75,"senior_pilot":90,"lead_pilot":110,"trial_air_traffic_control":50,"junior_air_traffic_control":60,"air_traffic_control":75,"senior_air_traffic_control":90,"lead_air_traffic_control":110,"trial_ground_operator":50,"junior_ground_operator":60,"ground_operator":75,"senior_ground_operator":90,"lead_ground_operator":110,"trial_flight_attendant":50,"junior_flight_attendant":60,"flight_attendant":75,"senior_flight_attendant":90,"lead_flight_attendant":110,"trial_escort_pilot":50,"junior_escort_pilot":60,"lead_escort_pilot":110}'::jsonb,'Department rank hourly Robux rates'),
+  ('reapply_cooldown_days','7'::jsonb,'Days after a denied application before reapplying'),
+  ('shift_safety_cap_hours','3'::jsonb,'Open-shift threshold for admin review'),
+  ('class_unlock_prices','{"Economy":500,"Premium Economy":2500,"Business":7500,"Private Jet Exclusive":10000,"First Class":15000}'::jsonb,'One-time class unlock prices in GBP'),
+  ('ticket_prices','{"Economy":250,"Premium Economy":750,"Business":1500,"First Class":4500}'::jsonb,'Seven-day tickets in GBP'),
+  ('ticket_expiry_days','7'::jsonb,'Expiry for standard tickets'),
+  ('charter_tickets','{"Diamond DA50":5000,"Cessna 402":10000,"Cirrus Vision SF50":15000,"Bombardier Learjet":35000,"Luxury B787":40000,"Luxury A350":50000}'::jsonb,'Private jet charter ticket prices'),
+  ('charter_expiry_days','14'::jsonb,'Expiry for charter tickets'),
+  ('vip_membership','{"price":100000,"duration_days":30,"reward_amount":2500,"reward_interval_hours":2,"reward_cap":900000}'::jsonb,'VIP membership price, duration, claim interval, and lifetime reward cap'),
+  ('discord_role_ids','{}'::jsonb,'Map role keys to Discord role IDs'),
+  ('discord_role_names','{"staff":"Staff","employee":"Employee","employee_portal_registered":"Employee Portal - Registered","flight_booked":"Flight Booked","flight_host":"Flight Host","full_admin":"Employee Portal - Admin","pilot":"Pilot","atc":"Air Traffic Control","ground_operations":"Ground Operator","flight_attendant":"Flight Attendant","escort_pilot":"Trial Escort Pilot","coast_guard":"Coast Guard","boarding_agent":"Boarding Agent","vip":"VIP","trusted":"Trusted","certified":"Certified","certified_pilot_trainer":"Certified Pilot Trainer","advertised_content_creator":"Advertised Content Creator","rank:trial_pilot":"Trial Pilot","rank:junior_pilot":"Junior Pilot","rank:pilot":"Pilot","rank:senior_pilot":"Senior Pilot","rank:lead_pilot":"Lead Pilot","rank:trial_air_traffic_control":"Trial Air Traffic Control","rank:junior_air_traffic_control":"Junior Air Traffic Control","rank:air_traffic_control":"Air Traffic Control","rank:senior_air_traffic_control":"Senior Air Traffic Control","rank:lead_air_traffic_control":"Lead Air Traffic Control","rank:trial_ground_operator":"Trial Ground Operator","rank:junior_ground_operator":"Junior Ground Operator","rank:ground_operator":"Ground Operator","rank:senior_ground_operator":"Senior Ground Operator","rank:lead_ground_operator":"Lead Ground Operator","rank:trial_flight_attendant":"Trial Flight Attendant","rank:junior_flight_attendant":"Junior Flight Attendant","rank:flight_attendant":"Flight Attendant","rank:senior_flight_attendant":"Senior Flight Attendant","rank:lead_flight_attendant":"Lead Flight Attendant","rank:trial_escort_pilot":"Trial Escort Pilot","rank:junior_escort_pilot":"Junior Escort Pilot","rank:lead_escort_pilot":"Lead Escort Pilot","class:Economy":"Economy Class","class:Premium Economy":"Premium Economy Class","class:Business":"Business Class","class:First Class":"First Class","class:Private Jet Exclusive":"Private Jet Exclusive Class","ticket:Economy":"Economy Class - Ticket","ticket:Premium Economy":"Premium Economy Class - Ticket","ticket:Business":"Business Class - Ticket","ticket:First Class":"First Class - Ticket","charter:Diamond DA50":"Private jet booked - Diamond DA50","charter:Cessna 402":"Private jet booked - Cessna 402","charter:Cirrus Vision SF50":"Private jet booked - Cirrus Vision SF50","charter:Bombardier Learjet":"Private jet booked - Bombardier Learjet","charter:Luxury B787":"Private jet booked - Luxury B787","charter:Luxury A350":"Private jet booked - Luxury A350"}'::jsonb,'Fallback exact Discord role names; configured IDs take precedence'),
+  ('discord_channel_ids','{}'::jsonb,'Map channel purposes to Discord channel IDs'),
+  ('application_open_Pilot','true'::jsonb,'Pilot application availability'),
+  ('application_open_Air Traffic Control (ATC)','true'::jsonb,'ATC application availability'),
+  ('application_open_Ground Operations','true'::jsonb,'Ground Operations application availability'),
+  ('application_open_Flight Attendant','true'::jsonb,'Flight Attendant application availability'),
+  ('application_open_Escort Pilot','true'::jsonb,'Escort Pilot application availability'),
+  ('application_open_Coast Guard','true'::jsonb,'Coast Guard application availability'),
+  ('application_open_Boarding Agent','true'::jsonb,'Boarding Agent application availability')
+on conflict (setting_key) do nothing;
+update public.system_settings
+set setting_value = jsonb_set(setting_value,'{full_admin}',to_jsonb('FlyCoreX - Admin'::text),true)
+where setting_key='discord_role_names'
+  and setting_value->>'full_admin'='Employee Portal - Admin';
+update public.system_settings
+set setting_value=setting_value || '{"airport_worker":"Airport Worker"}'::jsonb
+where setting_key='discord_role_names';
+
+create or replace function public.current_user_has_tier(required_tier integer)
+returns boolean language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.user_roles ur join public.app_roles ar on ar.id = ur.role_id
+    where ur.user_id = auth.uid() and ar.staff_tier >= required_tier
+  );
+$$;
+
+create or replace function public.current_user_is_employee()
+returns boolean language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.user_roles ur join public.app_roles ar on ar.id=ur.role_id
+    where ur.user_id=auth.uid() and (ar.employee_role or ar.staff_tier>=1)
+  );
+$$;
+
+create or replace function public.touch_updated_at()
+returns trigger language plpgsql set search_path = public
+as $$ begin new.updated_at = now(); return new; end; $$;
+create trigger users_touch_updated_at before update on public.users
+for each row execute function public.touch_updated_at();
+create trigger flights_touch_updated_at before update on public.flights
+for each row execute function public.touch_updated_at();
+
+create or replace function public.write_audit_row()
+returns trigger language plpgsql security definer set search_path = public
+as $$
+declare
+  before_row jsonb := case when tg_op = 'INSERT' then null else to_jsonb(old) end;
+  after_row jsonb := case when tg_op = 'DELETE' then null else to_jsonb(new) end;
+  target text;
+  k text;
+  old_v jsonb;
+  new_v jsonb;
+  actor uuid;
+  reason text;
+begin
+  target := coalesce(after_row->>'id', before_row->>'id', after_row->>'user_id', before_row->>'user_id',
+    after_row->>'flight_id', before_row->>'flight_id');
+  actor := auth.uid();
+  reason := coalesce(current_setting('app.reason', true), '');
+  if actor is not null and tg_table_name in ('user_roles','flights','flight_assignments','applications','system_settings','clock_sessions')
+     and public.current_user_has_tier(1) and reason = '' then
+    raise exception 'Staff changes require a reason note';
+  end if;
+  if tg_op = 'INSERT' or tg_op = 'DELETE' then
+    insert into public.audit_logs(actor_user_id,target_type,target_id,field_changed,old_value,new_value,reason_note)
+    values (actor, tg_table_name, target, tg_op, before_row, after_row, reason);
+  else
+    for k in select jsonb_object_keys(after_row) loop
+      old_v := before_row->k; new_v := after_row->k;
+      if old_v is distinct from new_v then
+        insert into public.audit_logs(actor_user_id,target_type,target_id,field_changed,old_value,new_value,reason_note)
+        values (actor, tg_table_name, target, k, old_v, new_v, reason);
+      end if;
+    end loop;
+  end if;
+  if tg_op = 'DELETE' then return old; end if;
+  return new;
+end;
+$$;
+create trigger audit_users after insert or update or delete on public.users for each row execute function public.write_audit_row();
+create trigger audit_roles after insert or update or delete on public.user_roles for each row execute function public.write_audit_row();
+create trigger audit_flights after insert or update or delete on public.flights for each row execute function public.write_audit_row();
+create trigger audit_flight_assignments after insert or update or delete on public.flight_assignments for each row execute function public.write_audit_row();
+create trigger audit_applications after insert or update or delete on public.applications for each row execute function public.write_audit_row();
+create trigger audit_settings after insert or update or delete on public.system_settings for each row execute function public.write_audit_row();
+create trigger audit_shifts after insert or update or delete on public.clock_sessions for each row execute function public.write_audit_row();
+create trigger audit_bookings after insert or update or delete on public.bookings for each row execute function public.write_audit_row();
+create trigger audit_inventory after insert or update or delete on public.ticket_inventory for each row execute function public.write_audit_row();
+create trigger audit_licenses after insert or update or delete on public.aircraft_licenses for each row execute function public.write_audit_row();
+create trigger audit_jet_requests after insert or update or delete on public.private_jet_requests for each row execute function public.write_audit_row();
+create trigger audit_payouts after insert or update or delete on public.payout_receipts for each row execute function public.write_audit_row();
+create trigger audit_unlocks after insert or update or delete on public.class_unlocks for each row execute function public.write_audit_row();
+create trigger audit_ranks after insert or update or delete on public.ranks for each row execute function public.write_audit_row();
+create trigger audit_app_roles after insert or update or delete on public.app_roles for each row execute function public.write_audit_row();
+
+create or replace function public.queue_role_sync()
+returns trigger language plpgsql security definer set search_path = public
+as $$
+declare role_name text;
+begin
+  if coalesce(current_setting('app.role_sync_source', true), '') = 'discord_bot' then
+    if tg_op = 'DELETE' then return old; end if;
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    select role_key into role_name from public.app_roles where id = new.role_id;
+    insert into public.role_sync_queue(user_id,role_key,action) values (new.user_id,role_name,'add');
+    return new;
+  elsif tg_op = 'DELETE' then
+    select role_key into role_name from public.app_roles where id = old.role_id;
+    insert into public.role_sync_queue(user_id,role_key,action) values (old.user_id,role_name,'remove');
+    return old;
+  end if;
+  return new;
+end;
+$$;
+create trigger user_roles_queue_sync after insert or delete on public.user_roles
+for each row execute function public.queue_role_sync();
+
+create or replace function public.queue_rank_sync()
+returns trigger language plpgsql security definer set search_path = public
+as $$
+declare old_key text; new_key text;
+begin
+  if coalesce(current_setting('app.role_sync_source', true), '') = 'discord_bot' then
+    return new;
+  end if;
+  if tg_op = 'UPDATE' and old.rank_id is distinct from new.rank_id then
+    select rank_key into old_key from public.ranks where id=old.rank_id;
+    select rank_key into new_key from public.ranks where id=new.rank_id;
+    if old_key is not null then
+      insert into public.role_sync_queue(user_id,role_key,action) values(new.id,'rank:'||old_key,'remove');
+    end if;
+    if new_key is not null then
+      insert into public.role_sync_queue(user_id,role_key,action) values(new.id,'rank:'||new_key,'add');
+    end if;
+  end if;
+  return new;
+end;
+$$;
+create trigger users_rank_queue_sync after update of rank_id on public.users
+for each row execute function public.queue_rank_sync();
+
+create or replace function public.ensure_user_profile()
+returns trigger language plpgsql security definer set search_path = public
+as $$
+begin
+  insert into public.users (id, discord_user_id, discord_display_name, discord_avatar_url)
+  values (
+    new.id,
+    new.raw_user_meta_data->>'provider_id',
+    coalesce(new.raw_user_meta_data->>'full_name', new.raw_user_meta_data->>'name'),
+    new.raw_user_meta_data->>'avatar_url'
+  ) on conflict (id) do update set
+    discord_user_id = coalesce(excluded.discord_user_id, public.users.discord_user_id),
+    discord_display_name = coalesce(excluded.discord_display_name, public.users.discord_display_name),
+    discord_avatar_url = coalesce(excluded.discord_avatar_url, public.users.discord_avatar_url);
+  insert into public.user_roles(user_id,role_id,source)
+  select new.id,id,'admin' from public.app_roles where role_key='employee_portal_registered'
+  on conflict (user_id,role_id) do nothing;
+  return new;
+end;
+$$;
+create trigger auth_user_profile after insert or update of raw_user_meta_data on auth.users
+for each row execute function public.ensure_user_profile();
+
+create or replace function public.effective_robux_rate(target_user uuid)
+returns numeric language sql stable security definer set search_path = public
+as $$
+  select coalesce(u.custom_robux_rate,
+    (select (setting_value->>r.rank_key)::numeric from public.system_settings where setting_key='rank_rates'),
+    r.hourly_robux_rate,
+    (select (setting_value #>> '{}')::numeric from public.system_settings where setting_key='base_robux_rate'), 50)
+  from public.users u left join public.ranks r on r.id = u.rank_id where u.id = target_user;
+$$;
+
+create or replace function public.close_clock_session()
+returns trigger language plpgsql security definer set search_path = public
+as $$
+declare mins integer; rate numeric; earned numeric;
+begin
+  if old.clocked_out_at is null and new.clocked_out_at is not null then
+    mins := greatest(0, floor(extract(epoch from (new.clocked_out_at - new.clocked_in_at))/60)::integer);
+    rate := public.effective_robux_rate(new.user_id);
+    earned := round(mins::numeric * rate / 60, 2);
+    new.minutes_worked := mins;
+    new.effective_robux_rate := rate;
+    new.robux_earned := earned;
+    update public.users set
+      robux_owed = robux_owed + earned,
+      total_robux_earned = total_robux_earned + earned,
+      total_flight_minutes = total_flight_minutes + mins
+    where id = new.user_id;
+  end if;
+  return new;
+end;
+$$;
+create trigger clock_session_pay before update of clocked_out_at on public.clock_sessions
+for each row execute function public.close_clock_session();
+
+create or replace function public.end_flight_clockouts()
+returns trigger language plpgsql security definer set search_path = public
+as $$
+begin
+  if new.status = 'Ended' and old.status <> 'Ended' then
+    update public.clock_sessions set clocked_out_at = now()
+    where flight_id = new.id and clocked_out_at is null;
+  end if;
+  if new.status in ('Landed','Ended') and old.status not in ('Landed','Ended') then
+    update public.bookings set status='Flown'
+    where flight_id=new.id and status='Booked';
+  end if;
+  return new;
+end;
+$$;
+create trigger flight_end_clockouts after update of status on public.flights
+for each row execute function public.end_flight_clockouts();
+
+create or replace function public.submit_application(role_name text, answer_data jsonb)
+returns uuid language plpgsql security definer set search_path = public
+as $$
+declare
+  cooldown timestamptz;
+  result_id uuid;
+  question_count integer;
+  long_questions integer[];
+  must_be_yes integer[];
+  minimum_minutes integer := 0;
+  question_number integer;
+  answer_key text;
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  if role_name not in ('Pilot','Air Traffic Control (ATC)','Ground Operations','Flight Attendant','Escort Pilot','Coast Guard','Boarding Agent') then
+    raise exception 'Unsupported application role';
+  end if;
+  if jsonb_typeof(answer_data) is distinct from 'object' then
+    raise exception 'Application answers must be an object';
+  end if;
+  case role_name
+    when 'Pilot' then
+      question_count := 7; long_questions := array[1,7]; must_be_yes := array[4]; minimum_minutes := 300;
+    when 'Air Traffic Control (ATC)' then
+      question_count := 7; long_questions := array[1,7]; must_be_yes := array[5,6];
+    when 'Ground Operations' then
+      question_count := 6; long_questions := array[1,6]; must_be_yes := array[4];
+    when 'Flight Attendant' then
+      question_count := 6; long_questions := array[1,6]; must_be_yes := array[4,5];
+    when 'Escort Pilot' then
+      question_count := 7; long_questions := array[1,7]; must_be_yes := array[4];
+    when 'Coast Guard' then
+      question_count := 7; long_questions := array[1,7]; must_be_yes := array[4,5,6]; minimum_minutes := 200;
+    when 'Boarding Agent' then
+      question_count := 6; long_questions := array[1,6]; must_be_yes := array[4,5];
+  end case;
+  if answer_data->'disclaimer_agreed' is distinct from 'true'::jsonb
+    or answer_data->'age_13_plus' is distinct from 'true'::jsonb
+    or answer_data->'game_experience_4h' is distinct from 'true'::jsonb
+    or answer_data->'can_join_discord_vc' is distinct from 'true'::jsonb
+    or answer_data->'no_ai_generated_content' is distinct from 'true'::jsonb then
+    raise exception 'All shared requirements must be accepted';
+  end if;
+  for question_number in 1..question_count loop
+    answer_key := 'question_' || question_number;
+    if nullif(btrim(answer_data->>answer_key), '') is null then
+      raise exception 'Every application question is required';
+    end if;
+  end loop;
+  foreach question_number in array long_questions loop
+    answer_key := 'question_' || question_number;
+    if length(btrim(answer_data->>answer_key)) < 301 then
+      raise exception 'Long-text answers must contain at least 301 non-whitespace characters';
+    end if;
+  end loop;
+  foreach question_number in array must_be_yes loop
+    answer_key := 'question_' || question_number;
+    if answer_data->>answer_key <> 'Yes' then
+      raise exception 'This application requires an eligible answer to every required item';
+    end if;
+  end loop;
+  if answer_data->>'question_2' !~ '^(10|[1-9])$' then
+    raise exception 'Activity must be a rating from 1 to 10';
+  end if;
+  if answer_data->>'question_3' !~ '^[0-9]+$'
+    or (answer_data->>'question_3')::numeric < minimum_minutes then
+    raise exception 'The in-game minutes requirement is not met';
+  end if;
+  if exists (select 1 from public.system_settings where setting_key='application_open_' || role_name and setting_value='false'::jsonb) then
+    raise exception 'Applications are currently closed for this role';
+  end if;
+  select max(reapply_after) into cooldown from public.applications
+    where user_id=auth.uid() and application_role=role_name and status='Denied';
+  if cooldown is not null and cooldown > now() then raise exception 'Reapply cooldown has not elapsed'; end if;
+  if exists (select 1 from public.applications where user_id=auth.uid() and application_role=role_name and status in ('Pending','Interview')) then
+    raise exception 'An active application already exists';
+  end if;
+  perform set_config('app.reason','Application submitted by applicant',true);
+  insert into public.applications(user_id,application_role,answers)
+  values (auth.uid(), role_name, coalesce(answer_data,'{}'::jsonb)) returning id into result_id;
+  return result_id;
+end;
+$$;
+
+create or replace function public.review_application(app_id uuid, decision text, notes text)
+returns void language plpgsql security definer set search_path = public
+as $$
+declare app public.applications%rowtype; role_name text;
+begin
+  if not public.current_user_has_tier(2) then raise exception 'HR tier required'; end if;
+  if decision not in ('Accepted','Denied','Interview') then raise exception 'Invalid decision'; end if;
+  if coalesce(trim(notes),'') = '' then raise exception 'A review note is required'; end if;
+  select * into app from public.applications where id=app_id for update;
+  if not found or app.status not in ('Pending','Interview') then raise exception 'Application is not reviewable'; end if;
+  perform set_config('app.reason', notes, true);
+  update public.applications set status=decision, reviewer_id=auth.uid(), reviewer_notes=notes, reviewed_at=now(),
+    reapply_after=case when decision='Denied' then now() + make_interval(days => coalesce((select (setting_value #>> '{}')::integer from public.system_settings where setting_key='reapply_cooldown_days'),7)) else null end
+    where id=app_id;
+  if decision='Accepted' then
+    role_name := case app.application_role
+      when 'Air Traffic Control (ATC)' then 'atc'
+      when 'Ground Operations' then 'ground_operations'
+      when 'Flight Attendant' then 'flight_attendant'
+      when 'Escort Pilot' then 'escort_pilot'
+      when 'Coast Guard' then 'coast_guard'
+      when 'Boarding Agent' then 'boarding_agent'
+      else lower(replace(app.application_role,' ','_')) end;
+    insert into public.user_roles(user_id,role_id,granted_by)
+    select app.user_id,id,auth.uid() from public.app_roles
+    where role_key in (role_name,'employee','staff')
+    on conflict do nothing;
+  end if;
+end;
+$$;
+
+create or replace function public.book_flight(target_flight uuid, requested_class text)
+returns public.bookings language plpgsql security definer set search_path = public
+as $$
+declare f public.flights%rowtype; t public.ticket_inventory%rowtype; result public.bookings%rowtype; assigned_seat text;
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  select * into f from public.flights where id=target_flight for update;
+  if not found or f.status not in ('Scheduled','Boarding') then raise exception 'Flight is not bookable'; end if;
+  if coalesce((f.class_availability->>requested_class)::boolean,false) is not true then raise exception 'Class is unavailable'; end if;
+  if not exists(select 1 from public.class_unlocks where user_id=auth.uid() and class_name=requested_class) then
+    raise exception 'Unlock this class before booking';
+  end if;
+  if (select count(*) from public.bookings where flight_id=f.id and status='Booked') >= f.passenger_capacity then raise exception 'Flight is full'; end if;
+  if exists(select 1 from public.bookings where flight_id=f.id and user_id=auth.uid() and status='Booked') then raise exception 'Already booked'; end if;
+  select ((seats.seat_index-1)/6+1)::text || substr('ABCDEF',((seats.seat_index-1)%6)+1,1)
+  into assigned_seat
+  from generate_series(1,f.passenger_capacity) as seats(seat_index)
+  where not exists(
+    select 1 from public.bookings b
+    where b.flight_id=f.id
+     and b.seat_number=((seats.seat_index-1)/6+1)::text || substr('ABCDEF',((seats.seat_index-1)%6)+1,1)
+  )
+  order by seats.seat_index
+  limit 1;
+  if assigned_seat is null then raise exception 'No seats remain on this flight'; end if;
+  select * into t from public.ticket_inventory
+    where user_id=auth.uid() and ticket_kind='class' and ticket_name=requested_class and used_at is null and (expires_at is null or expires_at > now())
+    order by expires_at nulls first, purchased_at for update limit 1;
+  if not found then raise exception 'No valid ticket for this class'; end if;
+  insert into public.bookings(flight_id,user_id,ticket_id,ticket_class,seat_number)
+    values(f.id,auth.uid(),t.id,requested_class,assigned_seat) returning * into result;
+  update public.ticket_inventory set used_at=now(),booking_id=result.id where id=t.id;
+  return result;
+end;
+$$;
+
+create or replace function public.cancel_flight(target_flight uuid, reason text)
+returns void language plpgsql security definer set search_path = public
+as $$
+begin
+  if not public.current_user_has_tier(1) then raise exception 'Flight Host tier required'; end if;
+  if coalesce(trim(reason),'')='' then raise exception 'A cancellation reason is required'; end if;
+  perform set_config('app.reason',reason,true);
+  update public.flights set status='Canceled',notes=concat_ws(E'\n',notes,'Cancellation: '||reason)
+    where id=target_flight and status<>'Canceled';
+  if not found then raise exception 'Flight not found or already canceled'; end if;
+  update public.bookings set status='Refunded',canceled_at=now()
+    where flight_id=target_flight and status='Booked';
+  update public.ticket_inventory ti set used_at=null,booking_id=null
+    from public.bookings b where b.flight_id=target_flight and b.status='Refunded' and b.ticket_id=ti.id;
+  update public.ticket_inventory ti set expires_at=now()+make_interval(days=>coalesce((
+    select (setting_value #>> '{}')::integer from public.system_settings where setting_key='ticket_expiry_days'
+  ),7))
+  from public.bookings b where b.flight_id=target_flight and b.status='Refunded' and b.ticket_id=ti.id;
+end;
+$$;
+
+create or replace function public.purchase_store_item(item_name text, item_kind text)
+returns void language plpgsql security definer set search_path = public
+as $$
+declare price bigint; expiry_days integer; membership_days integer; settings_key text; amount_text text; vip_settings jsonb;
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  if item_kind='vip' then
+    perform 1 from public.users where id=auth.uid() for update;
+    select setting_value into vip_settings from public.system_settings where setting_key='vip_membership';
+    if vip_settings is null then raise exception 'VIP membership is not configured'; end if;
+    if exists(select 1 from public.vip_memberships where user_id=auth.uid() and expires_at>now()) then
+      raise exception 'You already have an active VIP membership';
+    end if;
+    price := (vip_settings->>'price')::bigint;
+    membership_days := (vip_settings->>'duration_days')::integer;
+    update public.users set wallet_balance=wallet_balance-price where id=auth.uid() and wallet_balance>=price;
+    if not found then raise exception 'Insufficient balance'; end if;
+    insert into public.vip_memberships(user_id,expires_at)
+      values(auth.uid(),now()+make_interval(days=>membership_days));
+  elsif item_kind='unlock' then
+    select (setting_value->>item_name)::bigint into price from public.system_settings where setting_key='class_unlock_prices';
+    if price is null then raise exception 'Unknown unlock'; end if;
+    if exists(select 1 from public.class_unlocks where user_id=auth.uid() and class_name=item_name) then raise exception 'Already unlocked'; end if;
+    update public.users set wallet_balance=wallet_balance-price where id=auth.uid() and wallet_balance>=price;
+    if not found then raise exception 'Insufficient balance'; end if;
+    insert into public.class_unlocks(user_id,class_name) values(auth.uid(),item_name);
+  elsif item_kind in ('ticket','charter') then
+    if item_kind='ticket' and not exists(select 1 from public.class_unlocks where user_id=auth.uid() and class_name=item_name) then
+      raise exception 'Unlock this class before buying tickets';
+    end if;
+    if item_kind='charter' and not exists(select 1 from public.class_unlocks where user_id=auth.uid() and class_name='Private Jet Exclusive') then
+      raise exception 'Unlock Private Jet Exclusive before buying a charter ticket';
+    end if;
+    settings_key := case when item_kind='ticket' then 'ticket_prices' else 'charter_tickets' end;
+    select setting_value->>item_name into amount_text from public.system_settings where setting_key=settings_key;
+    if amount_text is null or amount_text='null' then raise exception 'Unknown or unavailable ticket'; end if;
+    price := amount_text::bigint;
+    update public.users set wallet_balance=wallet_balance-price where id=auth.uid() and wallet_balance>=price;
+    if not found then raise exception 'Insufficient balance'; end if;
+    select (setting_value #>> '{}')::integer into expiry_days from public.system_settings
+      where setting_key=case when item_kind='ticket' then 'ticket_expiry_days' else 'charter_expiry_days' end;
+    insert into public.ticket_inventory(user_id,ticket_kind,ticket_name,expires_at)
+      values(auth.uid(),case when item_kind='ticket' then 'class' else 'charter' end,item_name,now()+make_interval(days=>coalesce(expiry_days,7)));
+  else raise exception 'Invalid store item'; end if;
+end;
+$$;
+
+create or replace function public.clock_in(target_flight uuid)
+returns uuid language plpgsql security definer set search_path = public
+as $$
+declare new_id uuid;
+begin
+  if auth.uid() is null or not (public.current_user_is_employee() or public.current_user_has_tier(1)) then raise exception 'Accepted employee role required'; end if;
+  if not exists(select 1 from public.flights where id=target_flight and status in ('Scheduled','Boarding','Departing','In Air')) then
+    raise exception 'Flight is not active';
+  end if;
+  perform set_config('app.reason','Employee clock-in',true);
+  insert into public.clock_sessions(user_id,flight_id) values(auth.uid(),target_flight) returning id into new_id;
+  return new_id;
+end;
+$$;
+create or replace function public.clock_out()
+returns void language plpgsql security definer set search_path = public
+as $$
+begin
+  perform set_config('app.reason','Employee clock-out',true);
+  update public.clock_sessions set clocked_out_at=now()
+  where user_id=auth.uid() and clocked_out_at is null;
+  if not found then raise exception 'No open shift'; end if;
+end;
+$$;
+
+create or replace function public.mark_paid(target_user uuid, note text)
+returns uuid language plpgsql security definer set search_path = public
+as $$
+declare owed numeric; receipt uuid;
+begin
+  if not public.current_user_has_tier(3) then raise exception 'Employee Management tier required'; end if;
+  if coalesce(trim(note),'')='' then raise exception 'A payout note is required'; end if;
+  perform set_config('app.reason',note,true);
+  select robux_owed into owed from public.users where id=target_user for update;
+  if not found then raise exception 'User not found'; end if;
+  update public.users set robux_owed=0 where id=target_user;
+  insert into public.payout_receipts(user_id,amount,paid_by,note)
+    values(target_user,owed,auth.uid(),note)
+    returning id into receipt;
+  return receipt;
+end;
+$$;
+
+create or replace function public.set_user_pay_rate(target_user uuid, new_rate numeric, reason text)
+returns void language plpgsql security definer set search_path = public
+as $$
+begin
+  if not public.current_user_has_tier(3) then raise exception 'Employee Management tier required'; end if;
+  if new_rate is not null and new_rate < 0 then raise exception 'Rate cannot be negative'; end if;
+  if coalesce(trim(reason),'')='' then raise exception 'A reason is required'; end if;
+  perform set_config('app.reason',reason,true);
+  update public.users set custom_robux_rate=new_rate where id=target_user;
+  if not found then raise exception 'User not found'; end if;
+end;
+$$;
+
+create or replace function public.sync_discord_roles()
+returns void language plpgsql security definer set search_path = public
+as $$
+begin
+  if auth.uid() is null or not public.current_user_has_tier(4) then raise exception 'Full Admin tier required'; end if;
+  insert into public.role_sync_queue(user_id,role_key,action,source)
+  select u.id,keys.role_key,'sync','admin'
+  from public.users u
+  cross join (
+    select role_key from public.app_roles
+    union select 'rank:'||rank_key from public.ranks
+    union select jsonb_object_keys(setting_value) from public.system_settings where setting_key in ('discord_role_ids','discord_role_names')
+  ) keys;
+end;
+$$;
+
+create or replace function public.sync_user_roles(target_user uuid)
+returns void language plpgsql security definer set search_path = public
+as $$
+begin
+  if auth.uid() is null or (target_user <> auth.uid() and not public.current_user_has_tier(4)) then
+    raise exception 'You may only resync your own roles';
+  end if;
+  insert into public.role_sync_queue(user_id,role_key,action,source)
+  select target_user,keys.role_key,'sync','admin'
+  from (
+    select role_key from public.app_roles
+    union select 'rank:'||rank_key from public.ranks
+    union select jsonb_object_keys(setting_value) from public.system_settings where setting_key in ('discord_role_ids','discord_role_names')
+  ) keys;
+end;
+$$;
+
+create or replace function public.public_flight_summary(target_flight uuid)
+returns jsonb language sql stable security definer set search_path = public
+as $$
+  select jsonb_build_object(
+    'passenger_count',(select count(*) from public.bookings b where b.flight_id=f.id and b.status='Booked'),
+    'class_availability',f.class_availability,
+    'passenger_capacity',f.passenger_capacity
+  ) from public.flights f where f.id=target_flight;
+$$;
+
+create or replace function public.get_flight_crew_candidates(required_aircraft text)
+returns table(user_id uuid,display_name text,department_keys text[],licensed_aircraft text[])
+language plpgsql stable security definer set search_path = public
+as $$
+begin
+  if not public.current_user_has_tier(1) then raise exception 'Flight Host tier required'; end if;
+  return query
+    select u.id,
+      coalesce(nullif(u.roblox_username,''),nullif(u.discord_display_name,''),'Unnamed employee'),
+      coalesce((
+        select array_agg(distinct mapped.role_key)
+        from (
+          select case ar.role_key
+            when 'flight_attendant' then 'cabin_crew'
+            when 'escort_pilot' then 'escorts'
+            when 'coast_guard' then 'coast_guards'
+            when 'boarding_agent' then 'airport_workers'
+            when 'airport_worker' then 'airport_workers'
+            else ar.role_key
+          end as role_key
+          from public.user_roles ur join public.app_roles ar on ar.id=ur.role_id
+          where ur.user_id=u.id
+          union
+          select case r.department_key
+            when 'flight_attendant' then 'cabin_crew'
+            when 'escort_pilot' then 'escorts'
+            when 'coast_guard' then 'coast_guards'
+            when 'boarding_agent' then 'airport_workers'
+            when 'airport_worker' then 'airport_workers'
+            else r.department_key
+          end
+          from public.ranks r where r.id=u.rank_id
+        ) mapped
+        where mapped.role_key in ('pilot','atc','ground_operations','cabin_crew','escorts','coast_guards','airport_workers')
+      ),'{}'::text[]),
+      coalesce((
+        select array_agg(distinct l.aircraft)
+        from public.aircraft_licenses l where l.user_id=u.id
+      ),'{}'::text[])
+    from public.users u
+    where exists (
+      select 1 from public.user_roles ur join public.app_roles ar on ar.id=ur.role_id
+      where ur.user_id=u.id and ar.employee_role
+    ) or exists (
+      select 1 from public.ranks r where r.id=u.rank_id and r.department_key <> ''
+    )
+    order by coalesce(nullif(u.roblox_username,''),nullif(u.discord_display_name,''),'Unnamed employee');
+end;
+$$;
+
+create or replace function public.refresh_flight_crew_roster(target_flight uuid)
+returns void language plpgsql security definer set search_path = public
+as $$
+begin
+  update public.flights f set
+    pilots=coalesce((select string_agg(coalesce(nullif(u.roblox_username,''),u.discord_display_name,'Unnamed employee'),', ' order by a.assignment_order)
+      from public.flight_assignments a join public.users u on u.id=a.user_id where a.flight_id=target_flight and a.department_key='pilots'),''),
+    atc=coalesce((select string_agg(coalesce(nullif(u.roblox_username,''),u.discord_display_name,'Unnamed employee'),', ' order by a.assignment_order)
+      from public.flight_assignments a join public.users u on u.id=a.user_id where a.flight_id=target_flight and a.department_key='atc'),''),
+    ground_ops=coalesce((select string_agg(coalesce(nullif(u.roblox_username,''),u.discord_display_name,'Unnamed employee'),', ' order by a.assignment_order)
+      from public.flight_assignments a join public.users u on u.id=a.user_id where a.flight_id=target_flight and a.department_key='ground_operations'),''),
+    cabin_crew=coalesce((select string_agg(coalesce(nullif(u.roblox_username,''),u.discord_display_name,'Unnamed employee'),', ' order by a.assignment_order)
+      from public.flight_assignments a join public.users u on u.id=a.user_id where a.flight_id=target_flight and a.department_key='cabin_crew'),''),
+    escorts=coalesce((select string_agg(coalesce(nullif(u.roblox_username,''),u.discord_display_name,'Unnamed employee'),', ' order by a.assignment_order)
+      from public.flight_assignments a join public.users u on u.id=a.user_id where a.flight_id=target_flight and a.department_key='escorts'),''),
+    coast_guards=coalesce((select string_agg(coalesce(nullif(u.roblox_username,''),u.discord_display_name,'Unnamed employee'),', ' order by a.assignment_order)
+      from public.flight_assignments a join public.users u on u.id=a.user_id where a.flight_id=target_flight and a.department_key='coast_guards'),''),
+    airport_workers=coalesce((select string_agg(coalesce(nullif(u.roblox_username,''),u.discord_display_name,'Unnamed employee'),', ' order by a.assignment_order)
+      from public.flight_assignments a join public.users u on u.id=a.user_id where a.flight_id=target_flight and a.department_key='airport_workers'),
+      '')
+  where f.id=target_flight;
+  update public.flights f set pilot_user_id=(
+    select a.user_id from public.flight_assignments a
+    where a.flight_id=target_flight and a.department_key='pilots'
+    order by a.assignment_order limit 1
+  ) where f.id=target_flight;
+end;
+$$;
+
+create or replace function public.replace_flight_crew(target_flight uuid, crew_data jsonb, required_aircraft text)
+returns void language plpgsql security definer set search_path = public
+as $$
+declare
+  department_key text;
+  required_role text;
+  crew_member record;
+  member_id uuid;
+begin
+  if jsonb_typeof(crew_data) is distinct from 'object' then raise exception 'Crew assignments must be an object'; end if;
+  foreach department_key in array array['pilots','atc','ground_operations','cabin_crew','escorts','coast_guards','airport_workers'] loop
+    if jsonb_typeof(crew_data->department_key) is distinct from 'array' then
+      raise exception 'Crew assignments for % must be a list', department_key;
+    end if;
+    if department_key='pilots' and jsonb_array_length(crew_data->department_key)<1 then
+      raise exception 'At least one licensed pilot must be assigned';
+    end if;
+  end loop;
+
+  delete from public.flight_assignments where flight_id=target_flight;
+  foreach department_key in array array['pilots','atc','ground_operations','cabin_crew','escorts','coast_guards','airport_workers'] loop
+    required_role := case department_key
+      when 'pilots' then 'pilot'
+      when 'cabin_crew' then 'flight_attendant'
+      when 'escorts' then 'escort_pilot'
+      when 'coast_guards' then 'coast_guard'
+      when 'airport_workers' then 'boarding_agent'
+      else department_key
+    end;
+    for crew_member in
+      select value,ordinality from jsonb_array_elements_text(crew_data->department_key) with ordinality
+    loop
+      begin
+        member_id := crew_member.value::uuid;
+      exception when invalid_text_representation then
+        raise exception 'Invalid employee selected for %', department_key;
+      end;
+      if not exists (
+        select 1 from public.users u
+        where u.id=member_id and (
+          exists (
+            select 1 from public.user_roles ur join public.app_roles ar on ar.id=ur.role_id
+            where ur.user_id=u.id and ar.role_key in (required_role,case when department_key='airport_workers' then 'airport_worker' else required_role end)
+          ) or exists (
+            select 1 from public.ranks r where r.id=u.rank_id
+              and r.department_key in (required_role,case when department_key='airport_workers' then 'airport_worker' else required_role end)
+          )
+        )
+      ) then raise exception 'Selected employee is not eligible for %', department_key; end if;
+      if department_key='pilots' and not exists (
+        select 1 from public.aircraft_licenses l where l.user_id=member_id and l.aircraft=required_aircraft
+      ) then raise exception 'Every assigned pilot must hold the required aircraft license'; end if;
+      insert into public.flight_assignments(flight_id,user_id,department_key,assignment_order,assigned_by)
+      values(target_flight,member_id,department_key,crew_member.ordinality,auth.uid());
+    end loop;
+  end loop;
+  perform public.refresh_flight_crew_roster(target_flight);
+end;
+$$;
+
+create or replace function public.create_flight(flight_data jsonb)
+returns uuid language plpgsql security definer set search_path = public
+as $$
+declare new_id uuid; reason text; classes jsonb; crew_data jsonb; departure timestamptz;
+begin
+  if not public.current_user_has_tier(1) then raise exception 'Flight Host tier required'; end if;
+  reason := coalesce(flight_data->>'reason','');
+  if trim(reason)='' then raise exception 'A scheduling reason is required'; end if;
+  if coalesce(trim(flight_data->>'flight_number'),'')='' or coalesce(trim(flight_data->>'origin'),'')=''
+    or coalesce(trim(flight_data->>'destination'),'')='' or coalesce(trim(flight_data->>'aircraft'),'')=''
+    or coalesce(trim(flight_data->>'required_license'),'')='' then
+    raise exception 'Flight number, route, aircraft, and required license are required';
+  end if;
+  departure := nullif(flight_data->>'departure_at','')::timestamptz;
+  if departure is null then raise exception 'A departure date and time are required'; end if;
+  classes := flight_data->'class_availability';
+  if jsonb_typeof(classes) is distinct from 'object'
+    or not (classes ?& array['Economy','Premium Economy','Business','First Class']) then
+    raise exception 'Choose availability for all four cabin classes';
+  end if;
+  if exists (
+    select 1 from jsonb_each(classes) item
+    where item.key not in ('Economy','Premium Economy','Business','First Class')
+      or jsonb_typeof(item.value)<>'boolean'
+  ) then
+    raise exception 'Cabin class availability must be true or false';
+  end if;
+  if not (
+    (classes->>'Economy')::boolean or (classes->>'Premium Economy')::boolean
+    or (classes->>'Business')::boolean or (classes->>'First Class')::boolean
+  ) then
+    raise exception 'Select at least one cabin class';
+  end if;
+  perform set_config('app.reason',reason,true);
+  crew_data := flight_data->'crew_assignments';
+  if jsonb_typeof(crew_data) is distinct from 'object' then
+    raise exception 'Crew assignments must be provided for every department';
+  end if;
+  insert into public.flights(flight_number,route_code,aircraft_arrival_time,origin,destination,aircraft,required_license,
+    departure_at,flight_date,display_time,gate,boarding_begins,boarding_ends,passenger_capacity,host_user_id,class_availability,host_info)
+  values(flight_data->>'flight_number',coalesce(flight_data->>'route_code',''),
+    coalesce(flight_data->>'aircraft_arrival_time',''),flight_data->>'origin',flight_data->>'destination',
+    flight_data->>'aircraft',flight_data->>'required_license',departure,coalesce(flight_data->>'flight_date',''),
+    coalesce(flight_data->>'display_time',''),coalesce(flight_data->>'gate',''),
+    coalesce(flight_data->>'boarding_begins',''),coalesce(flight_data->>'boarding_ends',''),
+    coalesce((flight_data->>'passenger_capacity')::integer,100),auth.uid(),classes,coalesce(flight_data->>'host_info',''))
+  returning id into new_id;
+  perform public.replace_flight_crew(new_id,crew_data,flight_data->>'required_license');
+  return new_id;
+end;
+$$;
+
+create or replace function public.set_flight_assignments(target_flight uuid, crew_data jsonb, reason text)
+returns void language plpgsql security definer set search_path = public
+as $$
+declare required_aircraft text;
+begin
+  if not public.current_user_has_tier(1) then raise exception 'Flight Host tier required'; end if;
+  if trim(coalesce(reason,''))='' then raise exception 'A crew assignment reason is required'; end if;
+  select f.required_license into required_aircraft from public.flights f where f.id=target_flight;
+  if not found then raise exception 'Flight not found'; end if;
+  perform set_config('app.reason',reason,true);
+  perform public.replace_flight_crew(target_flight,crew_data,required_aircraft);
+end;
+$$;
+
+create or replace function public.set_flight_status(target_flight uuid, new_status text, reason text)
+returns void language plpgsql security definer set search_path = public
+as $$
+begin
+  if not public.current_user_has_tier(1) then raise exception 'Flight Host tier required'; end if;
+  if trim(coalesce(reason,''))='' then raise exception 'A status-change reason is required'; end if;
+  if new_status not in ('Scheduled','Boarding','Departing','In Air','Landed','Ended','Canceled') then raise exception 'Invalid flight status'; end if;
+  if new_status='Canceled' then
+    perform public.cancel_flight(target_flight,reason);
+    return;
+  end if;
+  perform set_config('app.reason',reason,true);
+  update public.flights set status=new_status where id=target_flight;
+  if not found then raise exception 'Flight not found'; end if;
+end;
+$$;
+
+create or replace function public.set_flight_host_info(target_flight uuid, new_host_info text, reason text)
+returns void language plpgsql security definer set search_path = public
+as $$
+begin
+  if auth.uid() is null or not public.current_user_has_tier(4) then raise exception 'Full Admin tier required'; end if;
+  if trim(coalesce(reason,''))='' then raise exception 'A reason is required'; end if;
+  if length(coalesce(new_host_info,'')) > 1000 then raise exception 'Flight host information must be 1000 characters or fewer'; end if;
+  perform set_config('app.reason',reason,true);
+  update public.flights set host_info=coalesce(new_host_info,'') where id=target_flight;
+  if not found then raise exception 'Flight not found'; end if;
+end;
+$$;
+
+create or replace function public.set_application_open(role_name text, is_open boolean, reason text)
+returns void language plpgsql security definer set search_path = public
+as $$
+begin
+  if not public.current_user_has_tier(2) then raise exception 'HR tier required'; end if;
+  if role_name not in ('Pilot','Air Traffic Control (ATC)','Ground Operations','Flight Attendant','Escort Pilot','Coast Guard','Boarding Agent') then raise exception 'Unknown application role'; end if;
+  if trim(coalesce(reason,''))='' then raise exception 'A reason is required'; end if;
+  perform set_config('app.reason',reason,true);
+  update public.system_settings set setting_value=to_jsonb(is_open),updated_by=auth.uid(),updated_at=now()
+    where setting_key='application_open_'||role_name;
+  if not found then raise exception 'Application setting not found'; end if;
+end;
+$$;
+
+create or replace function public.set_system_setting(setting_name text, setting_value jsonb, reason text)
+returns void language plpgsql security definer set search_path = public
+as $$
+declare entry record; numeric_value numeric; config_key text;
+begin
+  if not public.current_user_has_tier(4) then raise exception 'Full Admin tier required'; end if;
+  if trim(coalesce(reason,''))='' then raise exception 'A reason is required'; end if;
+  if setting_name in ('base_robux_rate','reapply_cooldown_days','shift_safety_cap_hours','ticket_expiry_days','charter_expiry_days') then
+    if jsonb_typeof(setting_value)<>'number' then raise exception 'Setting must be a JSON number'; end if;
+    numeric_value := (setting_value #>> '{}')::numeric;
+    if numeric_value<0 or (setting_name in ('ticket_expiry_days','charter_expiry_days','shift_safety_cap_hours') and numeric_value=0)
+       or (setting_name in ('reapply_cooldown_days','ticket_expiry_days','charter_expiry_days') and numeric_value<>trunc(numeric_value)) then
+      raise exception 'Setting value is outside its valid range';
+    end if;
+  elsif setting_name in ('rank_rates','class_unlock_prices','ticket_prices','charter_tickets','vip_membership') then
+    if jsonb_typeof(setting_value)<>'object' then raise exception 'Price and rank settings must be JSON objects'; end if;
+    for entry in select key,value from jsonb_each(setting_value) loop
+      if setting_name='charter_tickets' and jsonb_typeof(entry.value)='null' then continue; end if;
+      if jsonb_typeof(entry.value)<>'number' or (entry.value #>> '{}')::numeric<0 then
+        raise exception 'Every configured rate or price must be a non-negative number';
+      end if;
+    end loop;
+    if setting_name='vip_membership' then
+      foreach config_key in array array['price','duration_days','reward_amount','reward_interval_hours','reward_cap'] loop
+        if jsonb_typeof(setting_value->config_key) is distinct from 'number' then
+          raise exception 'VIP membership settings require all five numeric fields';
+        end if;
+        numeric_value := (setting_value->>config_key)::numeric;
+        if numeric_value<=0 or numeric_value<>trunc(numeric_value) then
+          raise exception 'VIP membership values must be positive whole numbers';
+        end if;
+      end loop;
+      if (setting_value->>'reward_cap')::numeric < (setting_value->>'reward_amount')::numeric then
+        raise exception 'VIP reward cap must be at least one reward amount';
+      end if;
+    end if;
+  elsif setting_name in ('discord_role_ids','discord_channel_ids','discord_role_names') then
+    if jsonb_typeof(setting_value)<>'object' then raise exception 'Discord integration settings must be JSON objects'; end if;
+    if exists(select 1 from jsonb_each(setting_value) e where jsonb_typeof(e.value)<>'string') then
+      raise exception 'Discord integration values must be strings';
+    end if;
+  elsif setting_name like 'application_open_%' then
+    if jsonb_typeof(setting_value)<>'boolean' then raise exception 'Application settings must be JSON booleans'; end if;
+  else
+    raise exception 'Unknown system setting';
+  end if;
+  perform set_config('app.reason',reason,true);
+  update public.system_settings set setting_value=set_system_setting.setting_value,updated_by=auth.uid(),updated_at=now()
+    where setting_key=setting_name;
+  if not found then raise exception 'Setting not found'; end if;
+end;
+$$;
+
+create or replace function public.manage_employee(target_user uuid, action_name text, value text, reason text)
+returns void language plpgsql security definer set search_path = public
+as $$
+begin
+  if not public.current_user_has_tier(3) then raise exception 'Employee Management tier required'; end if;
+  if trim(coalesce(reason,''))='' then raise exception 'A reason is required'; end if;
+  perform set_config('app.reason',reason,true);
+  if action_name='set_rank' then
+    update public.users set rank_id=value::uuid where id=target_user;
+    if not found then raise exception 'Employee not found'; end if;
+  elsif action_name='add_license' then
+    insert into public.aircraft_licenses(user_id,aircraft,granted_by) values(target_user,trim(value),auth.uid())
+    on conflict(user_id,aircraft) do nothing;
+  elsif action_name='remove_license' then
+    delete from public.aircraft_licenses where id=value::uuid;
+    if not found then raise exception 'License not found'; end if;
+  else raise exception 'Unsupported employee operation'; end if;
+end;
+$$;
+
+create or replace function public.adjust_clock_session(session_id uuid, new_clocked_in_at timestamptz, new_clocked_out_at timestamptz, reason text)
+returns void language plpgsql security definer set search_path = public
+as $$
+declare s public.clock_sessions%rowtype; mins integer; rate numeric; earned numeric;
+begin
+  if not public.current_user_has_tier(3) then raise exception 'Employee Management tier required'; end if;
+  if trim(coalesce(reason,''))='' then raise exception 'A reason is required'; end if;
+  perform set_config('app.reason',reason,true);
+  select * into s from public.clock_sessions where id=session_id for update;
+  if not found then raise exception 'Shift not found'; end if;
+  if new_clocked_out_at is not null and new_clocked_out_at < new_clocked_in_at then raise exception 'Clock-out must be after clock-in'; end if;
+  if s.clocked_out_at is null then
+    update public.clock_sessions set clocked_in_at=new_clocked_in_at,clocked_out_at=new_clocked_out_at,
+      adjusted_by=auth.uid(),adjustment_reason=reason where id=session_id;
+  else
+    if new_clocked_out_at is null then
+      mins := 0;
+      earned := 0;
+    else
+      mins := floor(extract(epoch from (new_clocked_out_at-new_clocked_in_at))/60)::integer;
+      earned := round(mins::numeric*public.effective_robux_rate(s.user_id)/60,2);
+    end if;
+    rate := public.effective_robux_rate(s.user_id);
+    update public.users set
+      robux_owed=greatest(0,robux_owed-coalesce(s.robux_earned,0)+earned),
+      total_robux_earned=greatest(0,total_robux_earned-coalesce(s.robux_earned,0)+earned),
+      total_flight_minutes=greatest(0,total_flight_minutes-coalesce(s.minutes_worked,0)+mins)
+    where id=s.user_id;
+    update public.clock_sessions set clocked_in_at=new_clocked_in_at,clocked_out_at=new_clocked_out_at,
+      minutes_worked=case when new_clocked_out_at is null then null else mins end,
+      effective_robux_rate=rate,robux_earned=earned,adjusted_by=auth.uid(),adjustment_reason=reason where id=session_id;
+  end if;
+end;
+$$;
+
+create or replace function public.claim_jet_request(request_id uuid, reason text)
+returns void language plpgsql security definer set search_path = public
+as $$
+begin
+  if not public.current_user_has_tier(1) then raise exception 'Flight Host tier required'; end if;
+  if trim(coalesce(reason,''))='' then raise exception 'A claim note is required'; end if;
+  perform set_config('app.reason',reason,true);
+  update public.private_jet_requests set status='Claimed',claimed_by=auth.uid(),claimed_at=now()
+    where id=request_id and status='Pending';
+  if not found then raise exception 'Request is no longer pending'; end if;
+end;
+$$;
+
+create or replace function public.request_private_jet(ticket_id uuid)
+returns uuid language plpgsql security definer set search_path = public
+as $$
+declare t public.ticket_inventory%rowtype; request uuid;
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  select * into t from public.ticket_inventory where id=ticket_id and user_id=auth.uid()
+    and ticket_kind='charter' and used_at is null and expires_at>now() for update;
+  if not found then raise exception 'Valid charter ticket not found'; end if;
+  insert into public.private_jet_requests(user_id,ticket_id,jet_name) values(auth.uid(),t.id,t.ticket_name) returning id into request;
+  update public.ticket_inventory set used_at=now() where id=t.id;
+  return request;
+end;
+$$;
+
+create or replace function public.get_open_shift_review()
+returns table(session_id uuid,user_id uuid,flight_id uuid,clocked_in_at timestamptz,over_safety_cap boolean)
+language plpgsql stable security definer set search_path = public
+as $$
+begin
+  if not public.current_user_has_tier(3) then raise exception 'Employee Management tier required'; end if;
+  return query select v.id,v.user_id,v.flight_id,v.clocked_in_at,v.over_safety_cap from public.open_shift_review v;
+end;
+$$;
+
+create or replace function public.get_my_effective_robux_rate()
+returns numeric language plpgsql stable security definer set search_path = public
+as $$
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  return public.effective_robux_rate(auth.uid());
+end;
+$$;
+
+create or replace function public.get_staff_directory()
+returns table(user_id uuid,roblox_username text,discord_display_name text,rank_name text)
+language plpgsql stable security definer set search_path = public
+as $$
+begin
+  if not public.current_user_has_tier(1) then raise exception 'Staff role required'; end if;
+  return query select u.id,u.roblox_username,u.discord_display_name,r.display_name
+    from public.users u left join public.ranks r on r.id=u.rank_id;
+end;
+$$;
+
+create or replace function public.search_audit_logs(search_text text, page_limit integer, page_offset integer)
+returns table(log_id bigint,actor_user_id uuid,occurred_at timestamptz,target_type text,target_id text,
+  field_changed text,old_value jsonb,new_value jsonb,reason_note text)
+language plpgsql stable security definer set search_path = public
+as $$
+begin
+  if not public.current_user_has_tier(4) then raise exception 'Full Admin tier required'; end if;
+  return query select l.id,l.actor_user_id,l.occurred_at,l.target_type,l.target_id,
+    l.field_changed,l.old_value,l.new_value,l.reason_note
+    from public.audit_logs l
+    where coalesce(search_text,'')='' or concat_ws(' ',l.actor_user_id::text,l.target_type,l.target_id,
+      l.field_changed,l.old_value::text,l.new_value::text,l.reason_note) ilike '%'||search_text||'%'
+    order by l.occurred_at desc,l.id desc
+    limit least(greatest(page_limit,1),200) offset greatest(page_offset,0);
+end;
+$$;
+
+create or replace function public.get_bot_health()
+returns table(bot_online boolean,last_heartbeat_at timestamptz,discord_guild_id text,
+  role_waiting bigint,role_failed bigint,flight_waiting bigint,flight_failed bigint,
+  last_successful_sync timestamptz,latest_error text)
+language plpgsql stable security definer set search_path = public
+as $$
+begin
+  if not public.current_user_has_tier(4) then raise exception 'Full Admin tier required'; end if;
+  return query
+    select coalesce(h.discord_connected and h.heartbeat_at >= now() - make_interval(secs => greatest(coalesce(h.poll_interval_seconds,10)*3,60)),false),
+      h.heartbeat_at,h.discord_guild_id,
+      (select count(*)::bigint from public.role_sync_queue q where q.status in ('pending','processing')),
+      (select count(*)::bigint from public.role_sync_queue q where q.status='failed'),
+      (select count(*)::bigint from public.flight_sync_queue q where q.status in ('pending','processing')),
+      (select count(*)::bigint from public.flight_sync_queue q where q.status='failed'),
+      (select max(done.processed_at) from (
+        select q.processed_at from public.role_sync_queue q where q.status='done'
+        union all
+        select q.processed_at from public.flight_sync_queue q where q.status='done'
+      ) done),
+      (select failed.error_message from (
+        select q.error_message,q.created_at from public.role_sync_queue q where q.status='failed'
+        union all
+        select q.error_message,q.created_at from public.flight_sync_queue q where q.status='failed'
+      ) failed where failed.error_message is not null order by failed.created_at desc limit 1)
+    from (values (1)) seed(dummy)
+    left join public.bot_heartbeats h on h.bot_key='primary';
+end;
+$$;
+
+create or replace function public.get_licensed_pilots(required_aircraft text)
+returns table(user_id uuid,display_name text,roblox_username text)
+language plpgsql stable security definer set search_path = public
+as $$
+begin
+  if not public.current_user_has_tier(1) then raise exception 'Flight Host tier required'; end if;
+  return query select u.id,coalesce(u.discord_display_name,u.roblox_username),u.roblox_username
+    from public.aircraft_licenses l join public.users u on u.id=l.user_id
+    where l.aircraft=required_aircraft order by u.discord_display_name;
+end;
+$$;
+
+create or replace function public.bot_sync_discord_member(discord_id text, role_keys text[], rank_name text)
+returns void language plpgsql security definer set search_path = public
+as $$
+declare target uuid; key text;
+begin
+  select id into target from public.users where discord_user_id=discord_id;
+  if target is null then raise exception 'Discord user is not linked to a portal account'; end if;
+  perform set_config('app.role_sync_source','discord_bot',true);
+  delete from public.user_roles where user_id=target
+    and role_id not in (select id from public.app_roles where role_key=any(role_keys));
+  foreach key in array role_keys loop
+    insert into public.user_roles(user_id,role_id,source)
+    select target,id,'discord' from public.app_roles where role_key=key
+    on conflict(user_id,role_id) do update set source='discord';
+  end loop;
+  update public.users set rank_id=(select id from public.ranks where rank_key=rank_name) where id=target;
+end;
+$$;
+
+create or replace function public.bot_claim_reward(discord_id text, reward_action text)
+returns jsonb language plpgsql security definer set search_path = public
+as $$
+declare uid uuid; cooldown interval; last_used timestamptz; reward bigint;
+begin
+  if reward_action not in ('work','daily') then raise exception 'Invalid reward'; end if;
+  perform pg_advisory_xact_lock(hashtext(discord_id||':'||reward_action));
+  select id into uid from public.users where discord_user_id=discord_id for update;
+  if uid is null then raise exception 'Link Discord account by signing in to the website first'; end if;
+  cooldown := case when reward_action='work' then interval '1 hour' else interval '24 hours' end;
+  select last_used_at into last_used from public.bot_economy_cooldowns where discord_user_id=discord_id and action=reward_action;
+  if last_used is not null and last_used+cooldown>now() then
+    return jsonb_build_object('ok',false,'retry_at',last_used+cooldown);
+  end if;
+  reward := case when reward_action='work' then 50+floor(random()*51)::integer else 300+floor(random()*201)::integer end;
+  insert into public.bot_economy_cooldowns(discord_user_id,action,last_used_at) values(discord_id,reward_action,now())
+    on conflict(discord_user_id,action) do update set last_used_at=excluded.last_used_at;
+  update public.users set wallet_balance=wallet_balance+reward where id=uid;
+  return jsonb_build_object('ok',true,'reward',reward);
+end;
+$$;
+
+create or replace function public.bot_transfer_wallet(from_discord_id text, to_discord_id text, amount bigint)
+returns void language plpgsql security definer set search_path = public
+as $$
+declare sender uuid; recipient uuid;
+begin
+  if amount<=0 or from_discord_id=to_discord_id then raise exception 'Invalid transfer'; end if;
+  select id into sender from public.users where discord_user_id=from_discord_id;
+  select id into recipient from public.users where discord_user_id=to_discord_id;
+  if sender is null or recipient is null then raise exception 'Both users must link their Discord accounts on the website'; end if;
+  perform 1 from public.users where id in (sender,recipient) order by id for update;
+  update public.users set wallet_balance=wallet_balance-amount where id=sender and wallet_balance>=amount;
+  if not found then raise exception 'Insufficient balance'; end if;
+  update public.users set wallet_balance=wallet_balance+amount where id=recipient;
+end;
+$$;
+
+create or replace function public.bot_purchase_store_item(discord_id text, item_name text, item_kind text)
+returns void language plpgsql security definer set search_path = public
+as $$
+declare uid uuid; price bigint; expiry_days integer; membership_days integer; amount_text text; settings_key text; vip_settings jsonb;
+begin
+  select id into uid from public.users where discord_user_id=discord_id for update;
+  if uid is null then raise exception 'Link your Discord account on the website first'; end if;
+  if item_kind='vip' then
+    select setting_value into vip_settings from public.system_settings where setting_key='vip_membership';
+    if vip_settings is null then raise exception 'VIP membership is not configured'; end if;
+    if exists(select 1 from public.vip_memberships where user_id=uid and expires_at>now()) then
+      raise exception 'You already have an active VIP membership';
+    end if;
+    price := (vip_settings->>'price')::bigint;
+    membership_days := (vip_settings->>'duration_days')::integer;
+    update public.users set wallet_balance=wallet_balance-price where id=uid and wallet_balance>=price;
+    if not found then raise exception 'Insufficient balance'; end if;
+    insert into public.vip_memberships(user_id,expires_at) values(uid,now()+make_interval(days=>membership_days));
+  elsif item_kind='unlock' then
+    select (setting_value->>item_name)::bigint into price from public.system_settings where setting_key='class_unlock_prices';
+    if price is null then raise exception 'Unknown unlock'; end if;
+    if exists(select 1 from public.class_unlocks where user_id=uid and class_name=item_name) then raise exception 'Already unlocked'; end if;
+    update public.users set wallet_balance=wallet_balance-price where id=uid and wallet_balance>=price;
+    if not found then raise exception 'Insufficient balance'; end if;
+    insert into public.class_unlocks(user_id,class_name) values(uid,item_name);
+  elsif item_kind in ('ticket','charter') then
+    if item_kind='ticket' and not exists(select 1 from public.class_unlocks where user_id=uid and class_name=item_name) then raise exception 'Unlock this class first'; end if;
+    if item_kind='charter' and not exists(select 1 from public.class_unlocks where user_id=uid and class_name='Private Jet Exclusive') then raise exception 'Unlock Private Jet Exclusive first'; end if;
+    settings_key:=case when item_kind='ticket' then 'ticket_prices' else 'charter_tickets' end;
+    select setting_value->>item_name into amount_text from public.system_settings where setting_key=settings_key;
+    if amount_text is null or amount_text='null' then raise exception 'Unknown or unavailable item'; end if;
+    price:=amount_text::bigint;
+    update public.users set wallet_balance=wallet_balance-price where id=uid and wallet_balance>=price;
+    if not found then raise exception 'Insufficient balance'; end if;
+    select (setting_value #>> '{}')::integer into expiry_days from public.system_settings
+      where setting_key=case when item_kind='ticket' then 'ticket_expiry_days' else 'charter_expiry_days' end;
+    insert into public.ticket_inventory(user_id,ticket_kind,ticket_name,expires_at)
+      values(uid,case when item_kind='ticket' then 'class' else 'charter' end,item_name,now()+make_interval(days=>coalesce(expiry_days,7)));
+  else raise exception 'Invalid item type'; end if;
+end;
+$$;
+
+create or replace function public.claim_vip_reward_for_user(target_user uuid)
+returns jsonb language plpgsql security definer set search_path = public
+as $$
+declare membership public.vip_memberships%rowtype; settings jsonb; reward_amount bigint; reward_cap bigint; reward bigint;
+  interval_hours integer; retry_at timestamptz;
+begin
+  select * into membership from public.vip_memberships
+  where user_id=target_user and expires_at>now()
+  order by expires_at desc limit 1 for update;
+  if not found then raise exception 'No active VIP membership'; end if;
+  select setting_value into settings from public.system_settings where setting_key='vip_membership';
+  if settings is null then raise exception 'VIP membership is not configured'; end if;
+  reward_amount := (settings->>'reward_amount')::bigint;
+  reward_cap := (settings->>'reward_cap')::bigint;
+  interval_hours := (settings->>'reward_interval_hours')::integer;
+  if membership.total_earned >= reward_cap then
+    return jsonb_build_object('ok',false,'message','VIP reward cap reached','total_earned',membership.total_earned,'reward_cap',reward_cap);
+  end if;
+  if membership.last_claim_at is not null then
+    retry_at := membership.last_claim_at + make_interval(hours=>interval_hours);
+    if retry_at>now() then return jsonb_build_object('ok',false,'retry_at',retry_at); end if;
+  end if;
+  reward := least(reward_amount,reward_cap-membership.total_earned);
+  update public.vip_memberships set last_claim_at=now(),total_earned=total_earned+reward
+    where id=membership.id;
+  update public.users set wallet_balance=wallet_balance+reward where id=target_user;
+  return jsonb_build_object('ok',true,'reward',reward,'total_earned',membership.total_earned+reward,
+    'reward_cap',reward_cap,'expires_at',membership.expires_at);
+end;
+$$;
+
+create or replace function public.claim_vip_reward()
+returns jsonb language plpgsql security definer set search_path = public
+as $$
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  return public.claim_vip_reward_for_user(auth.uid());
+end;
+$$;
+
+create or replace function public.bot_claim_vip_reward(discord_id text)
+returns jsonb language plpgsql security definer set search_path = public
+as $$
+declare target_user uuid;
+begin
+  select id into target_user from public.users where discord_user_id=discord_id;
+  if target_user is null then raise exception 'Link your Discord account on the website first'; end if;
+  return public.claim_vip_reward_for_user(target_user);
+end;
+$$;
+
+create or replace function public.bot_reconcile_expired_ticket_roles()
+returns void language plpgsql security definer set search_path = public
+as $$
+begin
+  with expired as (
+    update public.ticket_inventory
+    set expiry_role_sync_queued_at=now()
+    where used_at is null and expires_at<=now() and expiry_role_sync_queued_at is null
+    returning user_id,ticket_kind,ticket_name
+  )
+  insert into public.role_sync_queue(user_id,role_key,action,source)
+  select distinct user_id,
+    case when ticket_kind='class' then 'ticket:' else 'charter:' end || ticket_name,
+    'sync','admin'
+  from expired;
+end;
+$$;
+
+create or replace function public.bot_reconcile_expired_vip_roles()
+returns void language plpgsql security definer set search_path = public
+as $$
+begin
+  with expired as (
+    update public.vip_memberships
+    set expiry_role_sync_queued_at=now()
+    where expires_at<=now() and expiry_role_sync_queued_at is null
+    returning user_id
+  )
+  insert into public.role_sync_queue(user_id,role_key,action,source)
+  select distinct user_id,'vip','sync','admin' from expired;
+end;
+$$;
+
+alter table public.ranks enable row level security;
+alter table public.app_roles enable row level security;
+alter table public.users enable row level security;
+alter table public.user_roles enable row level security;
+alter table public.system_settings enable row level security;
+alter table public.flights enable row level security;
+alter table public.flight_assignments enable row level security;
+alter table public.ticket_inventory enable row level security;
+alter table public.class_unlocks enable row level security;
+alter table public.bookings enable row level security;
+alter table public.clock_sessions enable row level security;
+alter table public.applications enable row level security;
+alter table public.role_sync_queue enable row level security;
+alter table public.flight_sync_queue enable row level security;
+alter table public.bot_heartbeats enable row level security;
+alter table public.flycorex_migration_archive enable row level security;
+alter table public.payout_receipts enable row level security;
+alter table public.audit_logs enable row level security;
+alter table public.private_jet_requests enable row level security;
+alter table public.aircraft_licenses enable row level security;
+alter table public.bot_economy_cooldowns enable row level security;
+alter table public.vip_memberships enable row level security;
+
+create policy "Ranks are public" on public.ranks for select using (true);
+create policy "Role catalog is public" on public.app_roles for select using (true);
+create policy "Users read self or staff" on public.users for select using (id=auth.uid() or public.current_user_has_tier(3));
+create policy "Users update own profile" on public.users for update using (id=auth.uid()) with check (id=auth.uid());
+revoke update on public.users from authenticated;
+grant update (roblox_username) on public.users to authenticated;
+create policy "User roles visible to self or staff" on public.user_roles for select using (user_id=auth.uid() or public.current_user_has_tier(3));
+create policy "Tier four manages user roles" on public.user_roles for all using (public.current_user_has_tier(4)) with check (public.current_user_has_tier(4));
+create policy "Settings public read" on public.system_settings for select using (true);
+create policy "Tier four manages settings" on public.system_settings for all using (public.current_user_has_tier(4)) with check (public.current_user_has_tier(4));
+create policy "Flights public read" on public.flights for select using (true);
+create policy "Tier one manages flights" on public.flights for all using (public.current_user_has_tier(1)) with check (public.current_user_has_tier(1));
+create policy "Flight Host crew assignments read" on public.flight_assignments for select using (public.current_user_has_tier(1));
+create policy "Inventory self or staff read" on public.ticket_inventory for select using (user_id=auth.uid() or public.current_user_has_tier(3));
+create policy "VIP membership self or staff read" on public.vip_memberships for select using (user_id=auth.uid() or public.current_user_has_tier(3));
+create policy "Class unlock self read" on public.class_unlocks for select using (user_id=auth.uid() or public.current_user_has_tier(3));
+create policy "Bookings public manifests and self" on public.bookings for select using (user_id=auth.uid() or public.current_user_has_tier(1));
+create policy "Shifts self or staff read" on public.clock_sessions for select using (user_id=auth.uid() or public.current_user_has_tier(3));
+create policy "Applications self or HR read" on public.applications for select using (user_id=auth.uid() or public.current_user_has_tier(2));
+create policy "Audit log tier four read" on public.audit_logs for select using (public.current_user_has_tier(4));
+create policy "Payout receipts self or managers read" on public.payout_receipts for select using (user_id=auth.uid() or public.current_user_has_tier(3));
+create policy "Jet requests self or hosts read" on public.private_jet_requests for select using (user_id=auth.uid() or public.current_user_has_tier(1));
+create policy "Aircraft licenses visible to employee or managers" on public.aircraft_licenses for select using (user_id=auth.uid() or public.current_user_has_tier(3));
+revoke all on public.role_sync_queue, public.flight_sync_queue, public.bot_heartbeats, public.flycorex_migration_archive, public.bot_economy_cooldowns from anon, authenticated;
+grant all on public.role_sync_queue, public.bot_economy_cooldowns to service_role;
+grant select on public.vip_memberships to service_role;
+grant all on public.flight_sync_queue to service_role;
+grant select, insert, update on public.bot_heartbeats to service_role;
+grant all on public.flycorex_migration_archive to service_role;
+grant select on public.users, public.user_roles, public.ranks, public.app_roles, public.system_settings to service_role;
+grant select, insert, update on public.flights, public.bookings to service_role;
+grant usage, select on sequence public.flight_sync_queue_id_seq to service_role;
+
+grant select on public.ranks, public.app_roles, public.system_settings, public.flights to anon, authenticated;
+grant select on public.users, public.user_roles, public.ticket_inventory, public.class_unlocks, public.bookings,
+  public.clock_sessions, public.applications, public.payout_receipts, public.private_jet_requests, public.aircraft_licenses,
+  public.vip_memberships, public.flight_assignments to authenticated;
+grant select on public.audit_logs to authenticated;
+revoke execute on function public.bot_sync_discord_member(text,text[],text),
+  public.bot_claim_reward(text,text), public.bot_transfer_wallet(text,text,bigint),
+  public.bot_purchase_store_item(text,text,text), public.bot_claim_vip_reward(text),
+  public.bot_reconcile_expired_ticket_roles(), public.bot_reconcile_expired_vip_roles(),
+  public.claim_vip_reward_for_user(uuid)
+  from public, anon, authenticated;
+grant execute on function public.bot_sync_discord_member(text,text[],text),
+  public.bot_claim_reward(text,text), public.bot_transfer_wallet(text,text,bigint),
+  public.bot_purchase_store_item(text,text,text), public.bot_claim_vip_reward(text),
+  public.bot_reconcile_expired_ticket_roles(), public.bot_reconcile_expired_vip_roles() to service_role;
+revoke execute on function public.submit_application(text,jsonb), public.book_flight(uuid,text),
+  public.purchase_store_item(text,text), public.claim_vip_reward(), public.clock_in(uuid), public.clock_out(),
+  public.review_application(uuid,text,text), public.cancel_flight(uuid,text),
+  public.mark_paid(uuid,text), public.set_user_pay_rate(uuid,numeric,text),
+  public.sync_discord_roles(), public.sync_user_roles(uuid), public.create_flight(jsonb),
+  public.set_flight_status(uuid,text,text), public.set_flight_host_info(uuid,text,text), public.set_application_open(text,boolean,text),
+  public.set_system_setting(text,jsonb,text), public.manage_employee(uuid,text,text,text),
+  public.adjust_clock_session(uuid,timestamptz,timestamptz,text), public.claim_jet_request(uuid,text),
+  public.request_private_jet(uuid), public.get_open_shift_review(), public.get_staff_directory(),public.get_my_effective_robux_rate(),
+  public.get_licensed_pilots(text),public.get_flight_crew_candidates(text),public.set_flight_assignments(uuid,jsonb,text),
+  public.search_audit_logs(text,integer,integer)
+  from public, anon, authenticated;
+grant execute on function public.submit_application(text,jsonb), public.book_flight(uuid,text),
+  public.purchase_store_item(text,text), public.claim_vip_reward(), public.clock_in(uuid), public.clock_out(),
+  public.review_application(uuid,text,text), public.cancel_flight(uuid,text),
+  public.mark_paid(uuid,text), public.set_user_pay_rate(uuid,numeric,text),
+  public.sync_discord_roles(), public.sync_user_roles(uuid), public.create_flight(jsonb),
+  public.set_flight_status(uuid,text,text), public.set_flight_host_info(uuid,text,text), public.set_application_open(text,boolean,text),
+  public.set_system_setting(text,jsonb,text), public.manage_employee(uuid,text,text,text),
+  public.adjust_clock_session(uuid,timestamptz,timestamptz,text), public.claim_jet_request(uuid,text),
+  public.request_private_jet(uuid), public.get_open_shift_review(), public.get_staff_directory(),public.get_my_effective_robux_rate(),
+  public.get_licensed_pilots(text),public.get_flight_crew_candidates(text),public.set_flight_assignments(uuid,jsonb,text),
+  public.search_audit_logs(text,integer,integer)
+  to authenticated;
+revoke execute on function public.refresh_flight_crew_roster(uuid), public.replace_flight_crew(uuid,jsonb,text)
+  from public, anon, authenticated;
+revoke execute on function public.get_bot_health() from public, anon;
+grant execute on function public.get_bot_health() to authenticated;
+revoke execute on function public.current_user_has_tier(integer), public.current_user_is_employee() from public, anon, authenticated;
+grant execute on function public.current_user_has_tier(integer), public.current_user_is_employee() to authenticated;
+revoke execute on function public.public_flight_summary(uuid) from public;
+grant execute on function public.public_flight_summary(uuid) to anon, authenticated;
+revoke execute on function public.effective_robux_rate(uuid) from public, anon, authenticated;
+revoke all on public.open_shift_review from public, anon, authenticated;
+
+do $$
+begin
+  if exists(select 1 from pg_publication where pubname='supabase_realtime')
+     and not exists(select 1 from pg_publication_tables where pubname='supabase_realtime' and schemaname='public' and tablename='role_sync_queue') then
+    alter publication supabase_realtime add table public.role_sync_queue;
+  end if;
+end $$;
+

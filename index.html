@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>British Airways PTFS</title>
+  <link rel="stylesheet" href="/assets/site.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="/assets/config.js" defer></script><script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar"><div class="topbar-inner">
+    <a class="brand" href="/">British Airways PTFS</a>
+    <nav class="nav" aria-label="Main navigation">
+      <a href="/">Flights</a><a href="/apply/">Apply</a><a href="/store/">Store</a><a id="employee-link" href="/dashboard/" hidden>Employee Hub</a><a id="staff-link" href="/staff/" hidden>Staff Panel</a>
+      <button id="login-button" class="login-button">Login with Discord</button>
+    </nav>
+  </div></header>
+  <main class="home-main">
+    <p id="global-message" class="notice" role="status"></p>
+    <div id="roblox-prompt" class="roblox-prompt" hidden>Finish setting up your account: <a href="/profile/">add your Roblox username</a>.</div>
+    <section class="home-hero">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="live-dot" aria-hidden="true"></span> Your next journey starts here</p>
+        <h1>Make every flight<br>feel like an occasion.</h1>
+        <p class="subheading">Find your next British Airways PTFS departure, choose an available cabin and reserve your seat in just a few clicks.</p>
+        <div class="hero-actions"><a class="button primary" href="#flights">Explore flights</a><a class="button" href="/apply/">Join our crew</a></div>
+      </div>
+      <aside class="hero-note" aria-label="How booking works">
+        <p class="eyebrow">Your boarding pass</p>
+        <strong>One booking.<br>Your own seat.</strong>
+        <p>Pick a flight and cabin. Your seat number and boarding code are saved to your profile.</p>
+        <div class="hero-route" aria-hidden="true"><span>BA</span><i></i><span>PTFS</span></div>
+      </aside>
+    </section>
+    <div class="booking-steps" aria-label="How to book">
+      <span><b>01</b> Choose a departure</span><span class="step-divider" aria-hidden="true"></span>
+      <span><b>02</b> Select an available cabin</span><span class="step-divider" aria-hidden="true"></span>
+      <span><b>03</b> Get your boarding pass</span>
+    </div>
+    <div id="flights" class="flight-section-heading"><div><p class="eyebrow">Plan your journey</p><h2>Upcoming departures</h2></div><p class="muted">Live schedule · Seat availability</p></div>
+    <div class="flight-layout">
+      <section class="card flight-list-card"><div class="card-heading"><div><h2>Flight schedule</h2><p class="muted">Choose a flight to see its details.</p></div><span class="pill"><span class="live-dot" aria-hidden="true"></span> Live</span></div>
+        <div id="flight-list" class="flight-list" aria-live="polite"><div class="skeleton-list" aria-label="Loading flights"><div class="skeleton-row"></div><div class="skeleton-row"></div><div class="skeleton-row"></div></div></div></section>
+      <section id="flight-detail" class="card flight-detail-card" aria-live="polite"><div class="empty-state"><strong>Choose your flight</strong>Select a flight on the left to see details and booking options.</div></section>
+    </div>
+    <p id="flight-message" class="notice" role="status"></p>
+  </main><footer class="footer">British Airways PTFS is a Roblox virtual airline community.</footer>
+</body></html>

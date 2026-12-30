@@ -1,0 +1,7 @@
+services:
+  ba-ptfs-bot:
+    build: .
+    container_name: ba-ptfs-bot
+    restart: unless-stopped
+    env_file:
+      - .env

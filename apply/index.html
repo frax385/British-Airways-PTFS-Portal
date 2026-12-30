@@ -1,0 +1,19 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Applications · British Airways PTFS</title><link rel="stylesheet" href="/assets/site.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script><script src="/assets/config.js" defer></script><script src="/assets/app.js" defer></script><script src="/assets/apply.js" defer></script>
+</head><body>
+<header class="topbar"><div class="topbar-inner"><a class="brand" href="/">British Airways PTFS</a><nav class="nav"><a href="/">Flights</a><a href="/store/">Store</a><a id="employee-link" href="/dashboard/" hidden>Employee Hub</a><a id="staff-link" href="/staff/" hidden>Staff Panel</a><button id="login-button" class="login-button">Login with Discord</button></nav></div></header>
+<main><p id="global-message" class="notice" role="status"></p><p class="eyebrow">Join the team</p><h1>Employee Applications</h1><p class="subheading">Choose a team to explore its application. Each role is reviewed by British Airways PTFS staff.</p>
+<div id="role-cards" class="application-grid" aria-label="Available employee roles"></div>
+<form id="application-form" class="card stack application-form" hidden>
+  <div><p class="eyebrow">Application form</p><h2>Tell us about yourself</h2><p class="muted">Answer each question before submitting for review.</p></div>
+  <section class="application-agreement">
+    <p class="application-disclaimer">Please answer all the questions truthfully.</p>
+    <fieldset id="shared-requirements" class="agreement-fieldset"></fieldset>
+  </section>
+  <div class="field"><label for="role">Applying for</label><select id="role"></select></div>
+  <div id="questions" class="stack"></div><p id="eligibility-message" class="notice" role="status"></p>
+  <button id="submit-application" class="button primary" type="submit">Submit application</button><p id="apply-message" class="notice" role="status"></p>
+</form>
+<h2 class="section-title">Your applications</h2><section id="application-list" class="application-list"><div class="skeleton-card"></div><div class="skeleton-card"></div></section></main></body></html>

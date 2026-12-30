@@ -1,0 +1,15 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your Profile · British Airways PTFS</title><link rel="stylesheet" href="/assets/site.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script><script src="/assets/config.js" defer></script><script src="/assets/app.js" defer></script><script src="/assets/profile.js" defer></script>
+</head><body>
+<header class="topbar"><div class="topbar-inner"><a class="brand" href="/">British Airways PTFS</a><nav class="nav"><a href="/">Flights</a><a href="/apply/">Apply</a><a href="/store/">Store</a><a id="employee-link" href="/dashboard/" hidden>Employee Hub</a><a id="staff-link" href="/staff/" hidden>Staff Panel</a><button id="login-button" class="login-button">Login with Discord</button></nav></div></header>
+<main><p id="global-message" class="notice" role="status"></p><p class="eyebrow">Account</p><h1>Your Profile</h1><p class="subheading">Manage the details flight hosts use to identify you and keep your Discord roles in sync.</p>
+<section class="card profile-card">
+  <div class="profile-section-heading"><div><p class="eyebrow">Roblox identity</p><h2>Profile details</h2><p class="muted">Add your Roblox username so flight hosts can identify you.</p></div><span class="profile-mark" aria-hidden="true">BA</span></div>
+  <form id="profile-form" class="profile-form"><div class="field"><label for="roblox">Roblox username</label><input id="roblox" maxlength="64" required placeholder="Your Roblox username"></div><button class="button primary">Save profile</button></form>
+  <div class="profile-sync-row"><div><strong>Discord role sync</strong><p class="muted">Request a fresh role check if your rank looks out of date.</p></div><button id="sync-roles" class="button">Sync Discord roles</button></div><p id="profile-message" class="notice" role="status"></p>
+</section>
+<div class="section-heading-row"><div><h2 class="section-title">Boarding passes</h2><p class="muted">Your confirmed flight reservations.</p></div></div>
+<section id="passes" class="boarding-pass-list"><div class="skeleton-card"></div></section></main>
+</body></html>

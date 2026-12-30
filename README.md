@@ -1,0 +1,95 @@
+# British Airways PTFS portal
+
+Static GitHub Pages portal, Supabase PostgreSQL/Auth backend, and a small Discord bot for a Roblox virtual airline community. The website only uses the Supabase **anon/public** key; the service-role key is only used inside the bot container.
+
+## Project layout
+
+- `index.html` — public scheduled-flight list and booking panel.
+- `apply/index.html`, `profile/index.html`, `dashboard/index.html`, `store/index.html`, `staff/index.html` — clean folder-based routes.
+- `assets/` — shared styles, Supabase client, configuration, and route modules.
+- `supabase/schema.sql` — schema, RLS policies, triggers, RPCs, initial settings, and example ranks/roles.
+- `bot/` — Python Discord bot, Supabase-backed flight/role/economy sync, migration utility, and CasaOS deployment files.
+
+There is deliberately no in-flight menu page. The application page contains required role-specific questions and shared eligibility checkboxes; responses are saved as JSON through the `submit_application` RPC and are visible to HR in the review queue. Long-text answers require at least 301 non-whitespace characters, and the RPC independently validates that minimum, shared requirements, eligibility answers, activity rating, and role-specific game-minute minimums before saving. Designated disqualifying answers (including “No” to VC) are blocked in both the browser and the RPC.
+
+## 1. Supabase setup
+
+1. Create a Supabase project and run `supabase/schema.sql` once in **SQL Editor**.
+2. In **Authentication → Providers → Discord**, enable Discord and enter the Discord OAuth application client ID and secret. In the Discord Developer Portal, add the Supabase callback URL:
+
+   `https://<SUPABASE_PROJECT_REF>.supabase.co/auth/v1/callback`
+
+3. In Supabase **Authentication → URL Configuration**, set the site URL to your Pages origin and add the exact deployed URLs (including the trailing slash) to Additional Redirect URLs. For the clean `/apply/`, `/dashboard/`, etc. paths, publish as a GitHub user/organization site or attach a custom domain so the site is at the domain root.
+4. Put the Supabase project URL and **anon/public** key in `assets/config.js`. Never put the `service_role` key in the website or commit it to the repository.
+5. The bot polls `public.role_sync_queue` and `public.flight_sync_queue`; Realtime is optional.
+6. Configure rank and role Discord IDs. Example (replace the IDs):
+
+   ```sql
+   update public.app_roles set discord_role_id = 'DISCORD_ROLE_ID' where role_key = 'pilot';
+   update public.app_roles set discord_role_id = 'DISCORD_ROLE_ID' where role_key = 'full_admin';
+   update public.ranks set discord_role_id = 'DISCORD_ROLE_ID' where rank_key = 'trial_pilot';
+   ```
+
+   Configure each role used by your team. The Admin settings editor exposes `discord_role_ids` and `discord_role_names`; role IDs take precedence, while exact names are used as a fallback and must resolve uniquely in the server. Keys include app-role keys and `rank:<rank_key>` for department ranks. The `Staff` role is an umbrella only and does not grant portal privileges; `Flight Host` grants Tier 1 and `FlyCoreX - Admin` grants Tier 4. Set channel IDs in `discord_channel_ids` as needed. `airport_worker` is a separate optional role mapping; existing `boarding_agent` employees can still be assigned as Airport Workers.
+7. Bootstrap the first Tier 4 administrator in SQL Editor after that person signs in once:
+
+   ```sql
+   insert into public.user_roles(user_id, role_id, source)
+   select u.id, r.id, 'admin'
+   from public.users u cross join public.app_roles r
+   where u.discord_user_id = 'DISCORD_USER_ID' and r.role_key = 'full_admin'
+   on conflict (user_id, role_id) do nothing;
+   ```
+
+   The role sync bot needs that person's Discord account linked in the portal before it can apply roles. Review and adjust the example ranks and rates in `public.ranks` for your organization.
+
+## 2. GitHub Pages
+
+1. Upload the project contents to the root of a GitHub repository. Enable **Settings → Pages → Deploy from a branch**, select the branch and `/ (root)`.
+2. Set `assets/config.js` to the Supabase URL and public anon key, then publish. These values are intended to be public; Row Level Security is the protection boundary.
+3. Verify OAuth on the actual deployed origin. The OAuth return URL is the page from which the user started Discord login.
+
+### Local staff-panel preview
+
+From the project root, run `python -m http.server 8765 --bind 127.0.0.1`, then open `http://127.0.0.1:8765/staff/?demo=1`. This localhost-only demo uses sample data and disables all actions; it does not bypass authentication or access control on the live panel.
+
+## 3. Discord bot on CasaOS
+
+1. Create a Discord application and bot. Enable the **Server Members Intent** in Bot → Privileged Gateway Intents. Add the bot with `bot` and `applications.commands` scopes. Grant **Manage Roles**, **Send Messages**, and **Embed Links**; ensure its highest role is above every role it manages. Do not grant Administrator.
+2. Copy `bot/.env.example` to `bot/.env` and set the fresh bot token, application ID, server ID, flight-host channel ID, Supabase URL, and Supabase **service-role** key. Keep `.env` private and do not commit it.
+3. Deploy `bot/docker-compose.yml` from the `bot` directory in CasaOS, or run:
+
+   ```sh
+   docker compose up -d --build
+   docker compose logs -f ba-ptfs-bot
+   ```
+
+   Compose restarts the container unless stopped. The bot registers `/flight-host`, `/balance`, `/work`, `/daily`, `/vip-claim`, `/store`, `/buy`, `/pay`, and `/clear-flight-booked`. `/flight-host` requires `Flight Host` or `FlyCoreX - Admin`, keeps the free-text departmental roster workflow, accepts an optional plane-arrival time, upserts to Supabase, and creates or edits the mirrored embed. Website flight/status/booking changes are sent to Discord through `flight_sync_queue`.
+4. Discord role changes are reconciled to `user_roles` and `users.rank_id`; website role grants/revocations are processed from `role_sync_queue`. Configure every role ID before relying on synchronization. Economy pounds remain separate from payroll Robux.
+
+### FlyCoreX SQLite migration
+
+The supplied SQLite database currently has no flight, booking, or audit rows. To inspect any later copy and archive/import compatible records, put the ZIP or extracted database path into:
+
+```sh
+python bot/migrate_flycorex.py "path/to/sorce.zip" --dry-run
+python bot/migrate_flycorex.py "path/to/sorce.zip"
+```
+
+The importer reads SQLite in read-only mode, is safe to rerun, stores source rows in `flycorex_migration_archive`, and only creates active portal flights/bookings when the source has the required portal fields and a linked Discord user. Incomplete or unlinked records are preserved in the archive for manual mapping.
+
+**Credential safety:** the supplied archive includes a hard-coded Discord bot token. Revoke/reset it in the Discord Developer Portal and use only a newly generated token in `bot/.env`.
+
+## Operations and important behavior
+
+- A new employee starts without an accepted employee role. Accepting one of the seven applications adds the corresponding role and queues Discord sync.
+- Use Tier 4 settings to edit price/rate/cooldown/safety values. Changes to each setting require a reason and are recorded with old/new JSON values in the read-only audit log.
+- The Full Admin settings tab reports the last bot heartbeat, role/flight sync queue backlogs, and the most recent sync failure.
+- Wallet funds (`wallet_balance`, £) are independent from payroll (`robux_owed`, `total_robux_earned`). Clock sessions calculate Robux from actual whole minutes and the custom user rate, then rank rate, then base rate.
+- The default class/ticket prices and ticket lifetimes are seeded in `system_settings`. Class tickets require their one-time class unlock. Charter tickets require `Private Jet Exclusive`. The website and `/store` Discord command offer the previous shop's class tickets, unlocks, six charters (including Luxury A350), and VIP Member Status. VIP costs £100,000, lasts 30 days, and lets holders claim £2,500 every two hours up to a £900,000 total cap using `/vip-claim`.
+- Flight Hosts can assign named employees to Pilots, ATC, Ground Operations, Cabin Crew, Escort Pilots, Coast Guard, and Airport Workers using phone-friendly checkboxes. A flight requires at least one pilot with the matching aircraft license; every other department is optional, and assignments can be edited later. Airport Workers can use the separate `airport_worker` role or existing `boarding_agent` employees. Flight schedules include route code, plane arrival, date/time, gate, boarding window, cabin availability, and public host information. The saved roster is mirrored into the website flight card and Discord embed.
+- Booking only offers the cabins configured for that flight, allocates a unique seat, consumes one valid class ticket, and saves the boarding code and seat to the passenger's profile. The `Flight Booked` Discord role is reconciled while a member has a booking on an active flight and removed once all booked flights are over or canceled.
+- The application has a seven-day default denial cooldown. HR can independently open/close each of the seven applications.
+- Flight cancellation restores a used ticket and starts a fresh standard-ticket expiry window. Marking a flight `Ended` clocks out its open shifts and accrues payroll.
+- Robux payouts are tracked as receipts; this portal does not perform Roblox purchases or real-money payments.
+
