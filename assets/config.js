@@ -1,5 +1,5 @@
 // Set these to the public Supabase project values before publishing to GitHub Pages.
 window.BA_CONFIG = {
-  supabaseUrl: "https://YOUR_PROJECT.supabase.co",
-  supabaseAnonKey: "YOUR_SUPABASE_ANON_KEY"
+  supabaseUrl: "https://shmwtcfiudgdpcxbnwtz.supabase.co",
+  supabaseAnonKey: "sb_publishable_heRKp23bw2tSfpm20tv1hg_dRbR-O0n"
 };
