@@ -436,7 +436,12 @@ async def sync_member_from_discord(member):
             held_keys.extend(key for key in ("employee", "staff") if key in mapped_keys)
         await rpc(
             "bot_sync_discord_member",
-            {"discord_id": str(member.id), "role_keys": sorted(set(held_keys)), "rank_name": rank_name},
+            {
+                "discord_id": str(member.id),
+                "role_keys": sorted(set(held_keys)),
+                "rank_name": rank_name,
+                "managed_role_keys": sorted(mapped_keys),
+            },
         )
     except Exception as error:
         if "not linked" not in str(error).lower():

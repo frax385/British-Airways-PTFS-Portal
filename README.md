@@ -15,7 +15,7 @@ There is deliberately no in-flight menu page. The application page contains requ
 ## 1. Supabase setup
 
 1. Create a Supabase project and run `supabase/schema.sql` once in **SQL Editor**.
-   Existing projects should also run each new script in `supabase/migrations/` once. The wallet-adjustment feature requires `20261230_admin_adjust_wallet.sql`; post-flight rewards require `20261230_postflight_wallet_rewards.sql`.
+   Existing projects should also run each new script in `supabase/migrations/` once. The wallet-adjustment feature requires `20261230_admin_adjust_wallet.sql`; post-flight rewards require `20261230_postflight_wallet_rewards.sql`; safe Discord role reconciliation requires `20261231_safe_discord_role_sync.sql`.
 2. In **Authentication → Providers → Discord**, enable Discord and enter the Discord OAuth application client ID and secret. In the Discord Developer Portal, add the Supabase callback URL:
 
    `https://<SUPABASE_PROJECT_REF>.supabase.co/auth/v1/callback`
@@ -32,6 +32,8 @@ There is deliberately no in-flight menu page. The application page contains requ
    ```
 
    Configure each role used by your team. The Admin settings editor exposes `discord_role_ids` and `discord_role_names`; role IDs take precedence, while exact names are used as a fallback and must resolve uniquely in the server. Keys include app-role keys and `rank:<rank_key>` for department ranks. The `Staff` role is an umbrella only and does not grant portal privileges; `Flight Host` grants Tier 1 and `FlyCoreX - Admin` grants Tier 4. Set channel IDs in `discord_channel_ids` as needed. `airport_worker` is a separate optional role mapping; existing `boarding_agent` employees can still be assigned as Airport Workers.
+
+   For an existing CasaOS bot, stop the bot before applying the safe-role-sync migration. Update/rebuild the bot from this repository before restarting it. Set `hr` and `employee_manager` to the exact Discord role IDs or names used in your server; the migration supplies display-name fallbacks. The updated Discord-to-website sync only removes portal role records for roles that are explicitly mapped, and preserves rank data when its Discord rank role is not mapped.
 7. Bootstrap the first Tier 4 administrator in SQL Editor after that person signs in once:
 
    ```sql
@@ -43,6 +45,42 @@ There is deliberately no in-flight menu page. The application page contains requ
    ```
 
    The role sync bot needs that person's Discord account linked in the portal before it can apply roles. Review and adjust the example ranks and rates in `public.ranks` for your organization.
+
+### Recover portal roles removed by an older sync
+
+The audit log records deleted `user_roles` rows. Before restarting the updated bot, inspect recent role deletions for the affected linked Discord account in SQL Editor:
+
+```sql
+select a.occurred_at, ar.role_key, ar.display_name, a.old_value->>'source' as previous_source
+from public.audit_logs a
+join public.users u on u.id = (a.old_value->>'user_id')::uuid
+join public.app_roles ar on ar.id = (a.old_value->>'role_id')::uuid
+where a.target_type = 'user_roles'
+  and a.field_changed = 'DELETE'
+  and a.actor_user_id is null
+  and a.occurred_at >= now() - interval '24 hours'
+  and u.discord_user_id = 'DISCORD_USER_ID'
+order by a.occurred_at desc;
+```
+
+After confirming which rows should be restored, insert those `role_key` values into `public.user_roles` with source `admin` (the insert queues Discord role additions). Do not restore roles that were intentionally removed. Restore portal role rows before restarting the bot; do not use profile role sync while the old bot or stale role data is active.
+
+For example, after checking the preview and editing the allowlist to contain only the roles you want back:
+
+```sql
+insert into public.user_roles(user_id, role_id, source)
+select distinct u.id, ar.id, 'admin'
+from public.audit_logs a
+join public.users u on u.id = (a.old_value->>'user_id')::uuid
+join public.app_roles ar on ar.id = (a.old_value->>'role_id')::uuid
+where a.target_type = 'user_roles'
+  and a.field_changed = 'DELETE'
+  and a.actor_user_id is null
+  and a.occurred_at >= now() - interval '24 hours'
+  and u.discord_user_id = 'DISCORD_USER_ID'
+  and ar.role_key = any(array['full_admin','employee_manager','hr','employee','staff','employee_portal_registered']::text[])
+on conflict (user_id, role_id) do nothing;
+```
 
 ## 2. GitHub Pages
 

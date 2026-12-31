@@ -483,6 +483,9 @@ where setting_key='discord_role_names'
 update public.system_settings
 set setting_value=setting_value || '{"airport_worker":"Airport Worker"}'::jsonb
 where setting_key='discord_role_names';
+update public.system_settings
+set setting_value='{"hr":"HR / Applications","employee_manager":"Employee Management"}'::jsonb || setting_value
+where setting_key='discord_role_names';
 
 create or replace function public.current_user_has_tier(required_tier integer)
 returns boolean language sql stable security definer set search_path = public
@@ -1566,22 +1569,51 @@ begin
 end;
 $$;
 
-create or replace function public.bot_sync_discord_member(discord_id text, role_keys text[], rank_name text)
+create or replace function public.bot_sync_discord_member(
+  discord_id text, role_keys text[], rank_name text, managed_role_keys text[]
+)
 returns void language plpgsql security definer set search_path = public
 as $$
 declare target uuid; key text;
 begin
+  if role_keys is null or managed_role_keys is null then
+    raise exception 'Role sync keys are required';
+  end if;
+  if exists (
+    select 1 from unnest(role_keys) requested(role_key)
+    where not (requested.role_key = any(managed_role_keys))
+  ) then
+    raise exception 'Cannot sync an unmanaged Discord role';
+  end if;
   select id into target from public.users where discord_user_id=discord_id;
-  if target is null then raise exception 'Discord user is not linked to a portal account'; end if;
+  if target is null then
+    raise exception 'Discord user is not linked to a portal account';
+  end if;
   perform set_config('app.role_sync_source','discord_bot',true);
   delete from public.user_roles where user_id=target
-    and role_id not in (select id from public.app_roles where role_key=any(role_keys));
+    and role_id in (
+      select id from public.app_roles where role_key=any(managed_role_keys)
+    )
+    and not exists (
+      select 1 from public.app_roles
+      where id=public.user_roles.role_id and role_key=any(role_keys)
+    );
   foreach key in array role_keys loop
     insert into public.user_roles(user_id,role_id,source)
     select target,id,'discord' from public.app_roles where role_key=key
     on conflict(user_id,role_id) do update set source='discord';
   end loop;
-  update public.users set rank_id=(select id from public.ranks where rank_key=rank_name) where id=target;
+  if rank_name is not null then
+    update public.users
+      set rank_id=(select id from public.ranks where rank_key=rank_name)
+      where id=target;
+  else
+    update public.users u set rank_id=null
+      where u.id=target and exists (
+        select 1 from public.ranks r
+        where r.id=u.rank_id and ('rank:'||r.rank_key)=any(managed_role_keys)
+      );
+  end if;
 end;
 $$;
 
@@ -1814,13 +1846,13 @@ grant select on public.users, public.user_roles, public.ticket_inventory, public
 revoke all on public.flight_wallet_rewards from anon, authenticated;
 grant select on public.flight_wallet_rewards to authenticated;
 grant select on public.audit_logs to authenticated;
-revoke execute on function public.bot_sync_discord_member(text,text[],text),
+revoke execute on function public.bot_sync_discord_member(text,text[],text,text[]),
   public.bot_claim_reward(text,text), public.bot_transfer_wallet(text,text,bigint),
   public.bot_purchase_store_item(text,text,text), public.bot_claim_vip_reward(text),
   public.bot_reconcile_expired_ticket_roles(), public.bot_reconcile_expired_vip_roles(),
   public.claim_vip_reward_for_user(uuid)
   from public, anon, authenticated;
-grant execute on function public.bot_sync_discord_member(text,text[],text),
+grant execute on function public.bot_sync_discord_member(text,text[],text,text[]),
   public.bot_claim_reward(text,text), public.bot_transfer_wallet(text,text,bigint),
   public.bot_purchase_store_item(text,text,text), public.bot_claim_vip_reward(text),
   public.bot_reconcile_expired_ticket_roles(), public.bot_reconcile_expired_vip_roles() to service_role;
