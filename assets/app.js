@@ -1,6 +1,7 @@
 const { createClient } = window.supabase;
 const config = window.BA_CONFIG;
 const db = createClient(config.supabaseUrl, config.supabaseAnonKey);
+const siteBase = new URL("../", document.currentScript.src).href;
 
 const APPLICATIONS = [
   "Pilot", "Air Traffic Control (ATC)", "Ground Operations", "Flight Attendant",
@@ -153,14 +154,14 @@ async function refreshHeader() {
   const name = session.user.user_metadata?.full_name || session.user.user_metadata?.name || profile?.discord_display_name || "My account";
   const avatar = session.user.user_metadata?.avatar_url || profile?.discord_avatar_url;
   login.innerHTML = `${avatar ? `<img class="avatar" src="${escapeHtml(avatar)}" alt="">` : ""}${escapeHtml(name)}`;
-  login.onclick = () => { window.location.href = "/profile/"; };
+  login.onclick = () => { window.location.href = `${siteBase}profile/`; };
   const employee = await isEmployee();
   const staff = await hasTier(1);
   const employeeLink = qs("#employee-link");
   const staffLink = qs("#staff-link");
   if (employeeLink) employeeLink.hidden = !employee;
   if (staffLink) staffLink.hidden = !staff;
-  if (profile && !profile.roblox_username && !window.location.pathname.startsWith("/profile/")) {
+  if (profile && !profile.roblox_username && !window.location.pathname.includes("/profile/")) {
     let prompt = qs("#roblox-prompt");
     if (!prompt) {
       prompt = document.createElement("div");
@@ -169,7 +170,7 @@ async function refreshHeader() {
       qs("main")?.prepend(prompt);
     }
     if (prompt) {
-      prompt.innerHTML = 'Finish setting up your account: <a href="/profile/">add your Roblox username</a>.';
+      prompt.innerHTML = `Finish setting up your account: <a href="${siteBase}profile/">add your Roblox username</a>.`;
       prompt.hidden = false;
     }
   }
@@ -239,7 +240,7 @@ async function renderFlight(flight) {
     ${hostInfo ? `<aside class="flight-host-info"><strong>Flight information</strong><p>${escapeHtml(hostInfo)}</p></aside>` : ""}
     <div class="booking-actions"><div class="field"><label for="booking-class">Choose your cabin</label><select id="booking-class" ${availableClasses.length ? "" : "disabled"}>${availableClasses.map(name => `<option>${escapeHtml(name)}</option>`).join("") || '<option>No cabins available</option>'}</select></div>
       <button class="button primary book-button" id="book-flight" ${["Scheduled","Boarding"].includes(flight.status) && availableClasses.length && !flightFull ? "" : "disabled"}>${flightFull ? "Flight full" : "Book Flight"}</button></div>
-    <p class="muted booking-note">A valid, unused ticket for the selected cabin is required. <a href="/store/">Visit the Store</a></p>`;
+    <p class="muted booking-note">A valid, unused ticket for the selected cabin is required. <a href="${siteBase}store/">Visit the Store</a></p>`;
   qs("#book-flight", panel)?.addEventListener("click", () => bookFlight(flight.id));
 }
 
