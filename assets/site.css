@@ -69,6 +69,17 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   transition: box-shadow 170ms ease, transform 170ms ease;
 }
 .login-button:hover { box-shadow: var(--shadow-raised); transform: translateY(-1px); }
+.theme-toggle {
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid rgba(15, 23, 42, .1);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: .86rem;
+  font-weight: 700;
+}
+.theme-toggle:hover { box-shadow: var(--shadow-raised); }
 .avatar { width: 23px; height: 23px; border-radius: 50%; object-fit: cover; vertical-align: middle; margin-right: 8px; }
 
 main { max-width: 1200px; min-height: calc(100vh - 130px); padding: 38px 24px 64px; margin: auto; }
@@ -504,3 +515,160 @@ pre { max-width: 100%; overflow: auto; padding: 13px; border: 1px solid var(--li
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #111820;
+  --surface: #1b2530;
+  --header: #1d3445;
+  --ink: #e7edf4;
+  --muted: #a5b3c2;
+  --line: #344250;
+  --blue-soft: #21394c;
+  --blue: #82c1eb;
+  --green: #70d19b;
+  --amber: #edc36d;
+  --shadow: 0 4px 14px rgba(0, 0, 0, .22);
+  --shadow-raised: 0 9px 24px rgba(0, 0, 0, .32);
+}
+
+:root[data-theme="dark"] a { color: #8bc7ef; }
+:root[data-theme="dark"] a:hover { color: #b0ddfb; }
+:root[data-theme="dark"] .topbar { border-bottom-color: #365266; }
+:root[data-theme="dark"] .brand,
+:root[data-theme="dark"] .nav a { color: var(--ink); }
+:root[data-theme="dark"] .login-button,
+:root[data-theme="dark"] .theme-toggle { border-color: #405160; }
+:root[data-theme="dark"] .login-button { background: #263541; color: var(--ink); }
+:root[data-theme="dark"] .hero-note { border-color: #395064; background: #203344; }
+:root[data-theme="dark"] .hero-note::after { box-shadow: 0 0 0 28px rgba(255,255,255,.035), 0 0 0 58px rgba(255,255,255,.025); }
+:root[data-theme="dark"] .hero-note > p:not(.eyebrow) { color: #c0ccd8; }
+:root[data-theme="dark"] .hero-route { color: #b5c8d8; }
+:root[data-theme="dark"] .hero-route span:first-child { border-color: #456075; background: #18232d; }
+:root[data-theme="dark"] .hero-route i,
+:root[data-theme="dark"] .hero-route i::after { border-color: #668aa4; background: #203344; }
+:root[data-theme="dark"] .booking-steps { background: #1d2934; color: #d0dbe5; }
+:root[data-theme="dark"] .step-divider { background: #3a4b5a; }
+:root[data-theme="dark"] .preview-readonly-banner,
+:root[data-theme="dark"] .flight-host-info { border-color: #3b5366; background: #1d2b37; color: #d6e0e9; }
+:root[data-theme="dark"] .preview-readonly-banner strong,
+:root[data-theme="dark"] .flight-host-info strong { color: var(--ink); }
+:root[data-theme="dark"] .flight-item { background: var(--surface); color: var(--ink); }
+:root[data-theme="dark"] .flight-item:hover { background: #222f3b; }
+:root[data-theme="dark"] .flight-item.selected { border-color: #456177; background: var(--blue-soft); }
+:root[data-theme="dark"] .aircraft-tag,
+:root[data-theme="dark"] .flight-operations-grid > div,
+:root[data-theme="dark"] .crew-assignment-grid > div { background: #26333f; color: #d4dee8; }
+:root[data-theme="dark"] .detail-cell,
+:root[data-theme="dark"] .crew-role-fieldset,
+:root[data-theme="dark"] .flight-info-editor,
+:root[data-theme="dark"] .menu-category,
+:root[data-theme="dark"] .manifest-passenger { background: #1e2934; }
+:root[data-theme="dark"] .crew-assignments h3,
+:root[data-theme="dark"] .flight-host-info p,
+:root[data-theme="dark"] .class-grid span,
+:root[data-theme="dark"] .availability-row,
+:root[data-theme="dark"] .menu-category legend,
+:root[data-theme="dark"] .menu-order-card > p,
+:root[data-theme="dark"] .application-disclaimer,
+:root[data-theme="dark"] .agreement-item,
+:root[data-theme="dark"] .choice-option,
+:root[data-theme="dark"] .choice-field legend,
+:root[data-theme="dark"] .crew-role-fieldset legend,
+:root[data-theme="dark"] .crew-checkbox,
+:root[data-theme="dark"] .field label,
+:root[data-theme="dark"] .application-answer-value,
+:root[data-theme="dark"] .history-note,
+:root[data-theme="dark"] .manifest-passenger-heading > span,
+:root[data-theme="dark"] .manifest-order > span,
+:root[data-theme="dark"] .empty-state strong,
+:root[data-theme="dark"] .application-review-card { color: #d5dee7; }
+:root[data-theme="dark"] .class-grid .class-available,
+:root[data-theme="dark"] .pill.success,
+:root[data-theme="dark"] .status-open,
+:root[data-theme="dark"] .status-landed,
+:root[data-theme="dark"] .status-accepted,
+:root[data-theme="dark"] .status-flown,
+:root[data-theme="dark"] .status-refunded,
+:root[data-theme="dark"] .audit-new { color: #8ce0ae; }
+:root[data-theme="dark"] .class-grid .class-available,
+:root[data-theme="dark"] .pill.success,
+:root[data-theme="dark"] .status-open,
+:root[data-theme="dark"] .status-landed,
+:root[data-theme="dark"] .status-accepted,
+:root[data-theme="dark"] .status-flown,
+:root[data-theme="dark"] .status-refunded { border-color: #355d49; background: #20382c; }
+:root[data-theme="dark"] .class-grid .class-unavailable { background: #202a34; color: #9eacba; }
+:root[data-theme="dark"] .class-grid .class-unavailable strong { color: #b4c0cc; }
+:root[data-theme="dark"] .status-scheduled,
+:root[data-theme="dark"] .status-ended,
+:root[data-theme="dark"] .badge,
+:root[data-theme="dark"] .pill { border-color: #40505e; background: #27333f; color: #d1dbe5; }
+:root[data-theme="dark"] .status-boarding,
+:root[data-theme="dark"] .status-review,
+:root[data-theme="dark"] .status-pending,
+:root[data-theme="dark"] .status-interview,
+:root[data-theme="dark"] .status-cooldown { border-color: #695532; background: #382f20; color: #f0ce84; }
+:root[data-theme="dark"] .status-departing,
+:root[data-theme="dark"] .status-in-air,
+:root[data-theme="dark"] .status-booked { border-color: #365b73; background: #203444; color: #91cef3; }
+:root[data-theme="dark"] .status-canceled,
+:root[data-theme="dark"] .status-closed,
+:root[data-theme="dark"] .status-urgent,
+:root[data-theme="dark"] .status-denied,
+:root[data-theme="dark"] .pill.danger { border-color: #713e43; background: #3a2529; color: #ff9a9e; }
+:root[data-theme="dark"] .button:not(.primary):not(.danger) { border-color: #405160; background: #202b36; color: var(--ink); }
+:root[data-theme="dark"] .button:hover:not(:disabled) { border-color: #688096; background: #293744; }
+:root[data-theme="dark"] .button.danger { border-color: #70464a; background: #2a2428; color: #ff9a9e; }
+:root[data-theme="dark"] .button.primary:hover:not(:disabled) { background: #d92a30; }
+:root[data-theme="dark"] .stat,
+:root[data-theme="dark"] .payroll-summary,
+:root[data-theme="dark"] .application-role-card,
+:root[data-theme="dark"] .question-card,
+:root[data-theme="dark"] .application-answer-card,
+:root[data-theme="dark"] .passenger-badge,
+:root[data-theme="dark"] .manifest-live-passenger,
+:root[data-theme="dark"] .roblox-prompt { border-color: var(--line); background: var(--surface); }
+:root[data-theme="dark"] .vip-product-card { border-color: #3b4e5e; }
+:root[data-theme="dark"] .license-chip { border-color: #3e586c; background: #213747; color: #a4d5f1; }
+:root[data-theme="dark"] .application-role-card:hover:not(:disabled) { border-color: #54728a; }
+:root[data-theme="dark"] .application-role-card.selected { border-color: #52718a; background: #203648; }
+:root[data-theme="dark"] .application-agreement { background: #1e2b37; }
+:root[data-theme="dark"] .history-note { border-left-color: #455867; }
+:root[data-theme="dark"] .bot-health-error,
+:root[data-theme="dark"] .notice.error { border-color: #70464a; background: #352529; color: #ff9a9e; }
+:root[data-theme="dark"] .field input,
+:root[data-theme="dark"] .field select,
+:root[data-theme="dark"] .field textarea,
+:root[data-theme="dark"] input:not([type="checkbox"]),
+:root[data-theme="dark"] select,
+:root[data-theme="dark"] textarea { border-color: #405160; background: #151e27; color: var(--ink); }
+:root[data-theme="dark"] .field input:focus,
+:root[data-theme="dark"] .field select:focus,
+:root[data-theme="dark"] .field textarea:focus,
+:root[data-theme="dark"] input:focus,
+:root[data-theme="dark"] select:focus,
+:root[data-theme="dark"] textarea:focus { border-color: #6fa7ca; box-shadow: 0 0 0 3px rgba(130,193,235,.16); }
+:root[data-theme="dark"] input::placeholder,
+:root[data-theme="dark"] textarea::placeholder { color: #8998a7; }
+:root[data-theme="dark"] th { background: #202b36; color: #bcc9d5; }
+:root[data-theme="dark"] tbody tr:nth-child(even) { background: #1c2731; }
+:root[data-theme="dark"] tbody tr:hover { background: #25333f; }
+:root[data-theme="dark"] .audit-old { color: #ff9a9e; }
+:root[data-theme="dark"] .tabs button { color: #bdc9d5; }
+:root[data-theme="dark"] .tabs button:hover { background: #263541; }
+:root[data-theme="dark"] .tabs button.active { background: #20384b; color: var(--ink); }
+:root[data-theme="dark"] .availability-row { border-color: var(--line); }
+:root[data-theme="dark"] .application-review-card { border-left-color: #466076; }
+:root[data-theme="dark"] .application-answer-value,
+:root[data-theme="dark"] .menu-order-card > p { color: #d5dee7; }
+:root[data-theme="dark"] .profile-mark { border-color: #39566c; background: #20394c; color: #a4d5f1; }
+:root[data-theme="dark"] .menu-account span,
+:root[data-theme="dark"] .menu-total { color: #8ce0ae; }
+:root[data-theme="dark"] .manifest-orders { border-left-color: #49647a; }
+:root[data-theme="dark"] .boarding-code,
+:root[data-theme="dark"] pre { border-color: #405160; background: #151e27; color: #d5dee7; }
+:root[data-theme="dark"] .notice:not(:empty):not(.error) { border-color: #355d49; background: #20382c; color: #8ce0ae; }
+:root[data-theme="dark"] .notice { color: #8ce0ae; }
+:root[data-theme="dark"] .skeleton-row { border-color: #293541; background: #26323d; }
+:root[data-theme="dark"] .skeleton-card { background: #26323d; }

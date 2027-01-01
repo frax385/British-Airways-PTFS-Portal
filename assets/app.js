@@ -2,6 +2,9 @@ const { createClient } = window.supabase;
 const config = window.BA_CONFIG;
 const db = createClient(config.supabaseUrl, config.supabaseAnonKey);
 const siteBase = new URL("../", document.currentScript.src).href;
+const THEME_STORAGE_KEY = "ba-ptfs-theme";
+let activeTheme = localStorage.getItem(THEME_STORAGE_KEY) === "dark" ? "dark" : "light";
+document.documentElement.dataset.theme = activeTheme;
 
 const APPLICATIONS = [
   "Pilot", "Air Traffic Control (ATC)", "Ground Operations", "Flight Attendant",
@@ -92,6 +95,34 @@ const showMessage = (node, text, isError = false) => {
   node.textContent = text;
   node.className = `notice${isError ? " error" : ""}`;
 };
+
+function updateThemeButton(button) {
+  const dark = activeTheme === "dark";
+  button.textContent = dark ? "Light mode" : "Dark mode";
+  button.setAttribute("aria-label", dark ? "Switch to light mode" : "Switch to dark mode");
+  button.setAttribute("aria-pressed", String(dark));
+}
+
+function installThemeToggle() {
+  let button = qs("#theme-toggle");
+  if (!button) {
+    const nav = qs(".nav");
+    const login = qs("#login-button");
+    if (!nav || !login) return;
+    button = document.createElement("button");
+    button.id = "theme-toggle";
+    button.type = "button";
+    button.className = "theme-toggle";
+    nav.insertBefore(button, login);
+  }
+  button.addEventListener("click", () => {
+    activeTheme = activeTheme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = activeTheme;
+    localStorage.setItem(THEME_STORAGE_KEY, activeTheme);
+    updateThemeButton(button);
+  });
+  updateThemeButton(button);
+}
 
 async function getSession() {
   const { data, error } = await db.auth.getSession();
@@ -268,6 +299,7 @@ async function bookFlight(flightId) {
 }
 
 async function boot() {
+  installThemeToggle();
   if (!config.supabaseUrl.startsWith("https://") || config.supabaseAnonKey.includes("YOUR_")) {
     showMessage(qs("#global-message"), "Configure your Supabase URL and anon key in assets/config.js.", true);
     if (qs("#flight-list")) qs("#flight-list").innerHTML = '<div class="empty-state"><strong>Flight schedule unavailable</strong>Connect this portal to Supabase to load live departures.</div>';
