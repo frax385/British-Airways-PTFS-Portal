@@ -155,12 +155,16 @@ async function refreshHeader() {
   const avatar = session.user.user_metadata?.avatar_url || profile?.discord_avatar_url;
   login.innerHTML = `${avatar ? `<img class="avatar" src="${escapeHtml(avatar)}" alt="">` : ""}${escapeHtml(name)}`;
   login.onclick = () => { window.location.href = `${siteBase}profile/`; };
-  const employee = await isEmployee();
-  const staff = await hasTier(1);
+  const [employee, staff, ownerResult] = await Promise.all([
+    isEmployee(),
+    hasTier(1),
+    db.rpc("current_user_is_portal_owner")
+  ]);
+  if (ownerResult.error) throw ownerResult.error;
   const employeeLink = qs("#employee-link");
   const staffLink = qs("#staff-link");
   if (employeeLink) employeeLink.hidden = !employee;
-  if (staffLink) staffLink.hidden = !staff;
+  if (staffLink) staffLink.hidden = !staff && ownerResult.data !== true;
   if (profile && !profile.roblox_username && !window.location.pathname.includes("/profile/")) {
     let prompt = qs("#roblox-prompt");
     if (!prompt) {

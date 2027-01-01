@@ -27,7 +27,7 @@ document.addEventListener("DOMContentLoaded", async () => {
           <div class="field"><label>Plane / aircraft</label><input value="Boeing 787-9" disabled></div><div class="field"><label>Required aircraft license</label><input value="Boeing 787" disabled></div>
           <div class="field"><label>From / origin</label><input value="EGLL" disabled></div><div class="field"><label>To / destination</label><input value="KJFK" disabled></div>
           <div class="field"><label>Departure date / time</label><input value="30 Dec 2026 · 18:30" disabled></div><div class="field"><label>Plane arrival</label><input value="17:00" disabled></div>
-          <div class="field"><label>Gate / boarding window</label><input value="Gate 12 · 17:30–18:15" disabled></div><div class="field"><label>Passenger capacity</label><input type="number" value="280" disabled></div></div>
+          <div class="field"><label>Gate / boarding window</label><input value="Gate 12 · 17:30–18:15" disabled></div><div class="field"><label>Passenger capacity</label><input type="number" value="15" disabled></div></div>
           <h3>Assigned departments</h3><div class="crew-form-grid">
           <fieldset class="crew-role-fieldset"><legend>Pilots · required</legend><label class="crew-checkbox"><input type="checkbox" checked disabled><span>Alex Morgan · licensed</span></label></fieldset>
           <fieldset class="crew-role-fieldset"><legend>Air Traffic Control</legend><label class="crew-checkbox"><input type="checkbox" checked disabled><span>Casey Brown</span></label></fieldset>
@@ -41,10 +41,10 @@ document.addEventListener("DOMContentLoaded", async () => {
           <div class="field"><label>Reason</label><input value="Demo preview" disabled></div><button class="button primary" disabled>Create flight</button></article>
           <article class="card stack"><div><p class="eyebrow">Crew management</p><h2>Edit crew on a scheduled flight</h2><p class="muted">Update named department assignments later; changes sync to the website and Discord embed.</p></div><div class="field"><label>Flight</label><select disabled><option>BA204 · EGLL → KJFK</option></select></div><button class="button primary" disabled>Save crew assignments</button></article>
           <article class="card table-wrap"><h2>Scheduled flights</h2><table><thead><tr><th>Flight</th><th>Route / aircraft</th><th>Departure</th><th>Status</th><th>Passengers</th><th>Actions</th></tr></thead><tbody>
-          <tr><td><strong>BA204</strong></td><td>EGLL → KJFK<br><small>Boeing 787-9</small></td><td class="tabular-nums">30 Dec 2026, 18:30</td><td><span class="status-pill status-boarding">Boarding</span></td><td><button class="button" disabled>Manifest · 142</button></td><td><button class="button" disabled>Edit crew</button> <button class="button" disabled>Update</button></td></tr>
-          <tr><td><strong>BA118</strong></td><td>EGLL → OMDB<br><small>Airbus A380</small></td><td class="tabular-nums">30 Dec 2026, 20:15</td><td><span class="status-pill status-scheduled">Scheduled</span></td><td><button class="button" disabled>Manifest · 86</button></td><td><button class="button" disabled>Edit crew</button> <button class="button" disabled>Update</button></td></tr>
-          <tr><td><strong>BA072</strong></td><td>EGLL → GLA<br><small>Airbus A320</small></td><td class="tabular-nums">30 Dec 2026, 16:00</td><td><span class="status-pill status-ended">Ended</span></td><td><button class="button" disabled>Manifest · 87</button></td><td><button class="button" disabled>Edit crew</button> <button class="button" disabled>Update</button></td></tr>
-          </tbody></table></article>
+          <tr><td><strong>BA204</strong></td><td>EGLL → KJFK<br><small>Boeing 787-9</small></td><td class="tabular-nums">30 Dec 2026, 18:30</td><td><span class="status-pill status-in-air">In Air</span></td><td><button class="button" data-demo-manifest="BA204">Manifest · 4</button></td><td><button class="button" disabled>Edit crew</button> <button class="button" disabled>Update</button></td></tr>
+          <tr><td><strong>BA118</strong></td><td>EGLL → OMDB<br><small>Airbus A380</small></td><td class="tabular-nums">30 Dec 2026, 20:15</td><td><span class="status-pill status-scheduled">Scheduled</span></td><td><button class="button" disabled>Manifest · 9</button></td><td><button class="button" disabled>Edit crew</button> <button class="button" disabled>Update</button></td></tr>
+          <tr><td><strong>BA072</strong></td><td>EGLL → GLA<br><small>Airbus A320</small></td><td class="tabular-nums">30 Dec 2026, 16:00</td><td><span class="status-pill status-ended">Ended</span></td><td><button class="button" disabled>Manifest · 15</button></td><td><button class="button" disabled>Edit crew</button> <button class="button" disabled>Update</button></td></tr>
+          </tbody></table></article><div id="demo-manifest-preview"></div>
           <article class="card stack"><div><p class="eyebrow">Approval queue · sample</p><h2>Post-flight £5,000 rewards</h2><p><strong>BA072 · EGLL → GLA</strong> · 3 eligible members · £15,000 total</p></div>
           <ul><li>Alex Morgan · assigned crew · £5,000</li><li>Jordan Lee · crew and booked passenger, counted once · £5,000</li><li>Riley Chen · booked passenger · £5,000</li></ul>
           <p class="muted">In the live portal, a Flight Host or higher reviews the list, enters a reason and approves. A recipient cannot approve their own reward batch.</p>
@@ -102,6 +102,26 @@ document.addEventListener("DOMContentLoaded", async () => {
           <tr><td class="tabular-nums">30 Dec 2026, 10:18</td><td>System</td><td>BA204</td><td>status</td><td><span class="audit-old">Scheduled</span><span class="audit-arrow">→</span><span class="audit-new">Boarding</span></td><td>Flight host update</td></tr>
           </tbody></table></article>`;
       }
+      if (tab === "flights") {
+        output.querySelectorAll("[data-demo-manifest]").forEach(button => button.addEventListener("click", () => {
+          const passengers = [
+            { seat: "14A", name: "Alex Morgan", cabin: "Business", code: "A7F2C91B", priority: true, boarded: true, orders: ["Welcome drink: Champagne", "Drink: Lemonade", "Meal: Vegan curry with rice", "Snacks: Mixed nuts, Crackers · £40"] },
+            { seat: "8C", name: "Jordan Lee", cabin: "Premium Economy", code: "B3C8D5A1", priority: true, boarded: true, orders: ["Service 1: Grilled chicken with herb rice, Orange juice · £17", "Complimentary snack: Mixed nuts · £0", "Service 2: Baked fish with vegetables, Hot chocolate · £17"] },
+            { seat: "22B", name: "Casey Brown", cabin: "Economy", code: "C4D9E2F6", priority: false, boarded: false, orders: ["Meal: Chicken meal, Coffee, Crackers · £12"] },
+            { seat: "2A", name: "Riley Chen", cabin: "First Class", code: "D8E1F7A3", priority: false, boarded: true, orders: ["Service: Champagne, Shrimp cocktail, Wagyu beef, Buttered asparagus, Chocolate lava cake · Included"] }
+          ];
+          const manifest = qs("#demo-manifest-preview");
+          manifest.innerHTML = `<article class="card stack"><div class="card-heading"><div><p class="eyebrow">Passenger manifest · sample</p><h2>BA204 · EGLL → KJFK</h2></div><span class="status-pill status-in-air">In Air</span></div>
+            <p class="muted">Sample only. Flight Hosts confirm boarded passengers here; eligible passengers earn BA Miles after the flight ends.</p>
+            <div class="table-wrap"><table><thead><tr><th>Seat</th><th>Passenger</th><th>Cabin</th><th>Boarding code</th><th>Attendance</th><th>Meal orders</th></tr></thead><tbody>
+              ${passengers.map(passenger => `<tr><td class="tabular-nums">${passenger.priority ? '<span class="status-pill status-open">Priority</span><br>' : ""}${escapeHtml(passenger.seat)}</td>
+                <td>${escapeHtml(passenger.name)}</td><td>${escapeHtml(passenger.cabin)}</td><td class="tabular-nums">${escapeHtml(passenger.code)}</td>
+                <td><span class="status-pill ${passenger.boarded ? "status-open" : "status-pending"}">${passenger.boarded ? "Boarded" : "Not confirmed"}</span><br><button class="button" disabled>Confirm boarded</button></td>
+                <td>${passenger.orders.map(order => `<div class="manifest-order">${escapeHtml(order)}</div>`).join("")}</td></tr>`).join("")}
+            </tbody></table></div></article>`;
+          manifest.scrollIntoView({ behavior: "smooth", block: "start" });
+        }));
+      }
     }
 
     qs("#staff-tabs").addEventListener("click", event => {
@@ -117,11 +137,93 @@ document.addEventListener("DOMContentLoaded", async () => {
     qs("#staff-content").innerHTML = '<div class="card empty-state"><strong>Staff access is protected</strong>Sign in with a staff role to see your tools.</div>';
     return;
   }
+  const output = qs("#staff-content");
+  const ownerResult = await db.rpc("current_user_is_portal_owner");
+  if (ownerResult.error) {
+    showMessage(qs("#global-message"), ownerResult.error.message, true);
+    return;
+  }
+  const isOwner = ownerResult.data === true;
+  if (isOwner) {
+    const previewSection = qs("#owner-preview");
+    const previewContent = qs("#owner-preview-content");
+    const memberSelect = qs("#owner-preview-member");
+    previewSection.hidden = false;
+    const { data: members, error: membersError } = await db.rpc("get_owner_preview_members");
+    if (membersError) {
+      previewContent.innerHTML = `<article class="card empty-state">${escapeHtml(membersError.message)}</article>`;
+    } else if (!members.length) {
+      previewContent.innerHTML = '<article class="card empty-state">No member accounts are available to preview.</article>';
+    } else {
+      memberSelect.innerHTML = members.map(member =>
+        `<option value="${escapeHtml(member.member_id)}">${escapeHtml(member.display_name)}${member.employee_access ? " · Employee" : ""}</option>`
+      ).join("");
+      const renderPreview = async () => {
+        previewContent.innerHTML = '<div class="skeleton-card"></div><div class="skeleton-card"></div>';
+        const { data: view, error: previewError } = await db.rpc("get_owner_member_preview", {
+          target_user: memberSelect.value
+        });
+        if (previewError) {
+          previewContent.innerHTML = `<article class="card empty-state">${escapeHtml(previewError.message)}</article>`;
+          return;
+        }
+        const profile = view.profile || {};
+        const employee = view.employee || {};
+        const membership = view.membership;
+        const formatHours = minutes => `${(Number(minutes || 0) / 60).toFixed(1)} hours`;
+        const field = (label, value) => `<div class="detail-cell"><span class="detail-label">${escapeHtml(label)}</span><span class="detail-value">${escapeHtml(String(value ?? "—"))}</span></div>`;
+        const list = (items, renderItem, emptyText) => Array.isArray(items) && items.length
+          ? items.map(renderItem).join("")
+          : `<p class="muted">${escapeHtml(emptyText)}</p>`;
+        const formatOrderItems = items => Array.isArray(items)
+          ? items.map(item => typeof item === "string" ? item : item.name || JSON.stringify(item)).join(", ")
+          : JSON.stringify(items || {});
+        const badgeNames = Object.fromEntries((view.miles?.badge_catalog || []).map(badge => [badge.key, badge.name]));
+        const roles = list(view.roles, role =>
+          `<span class="license-chip">${escapeHtml(role.name)}${role.staff_tier ? ` · Tier ${Number(role.staff_tier)}` : ""}</span>`, "No synced portal roles.");
+        const tickets = list(view.inventory?.tickets, item =>
+          `<div class="shift-review-row"><span><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.kind)} · ${item.used_at ? "Used" : item.expires_at ? `Expires ${new Date(item.expires_at).toLocaleString()}` : "No expiry"}</small></span></div>`, "No tickets in inventory.");
+        const badges = list(view.miles?.badges, badge =>
+          `<span class="license-chip">${escapeHtml(badgeNames[badge.key] || badge.key)} · ${new Date(badge.earned_at).toLocaleDateString()}</span>`, "No profile badges earned.");
+        const passes = list(view.passes, pass =>
+          `<div class="shift-review-row"><span><strong>${escapeHtml(pass.flight_number)} · ${escapeHtml(pass.origin)} → ${escapeHtml(pass.destination)}</strong><small>${escapeHtml(pass.ticket_class)} · Seat ${escapeHtml(pass.seat_number || "—")} · ${escapeHtml(pass.status)} · Code ${escapeHtml(pass.boarding_code || "—")}</small></span></div>`, "No boarding passes.");
+        const licenses = list(employee.licenses, license => `<span class="license-chip">${escapeHtml(license)}</span>`, "No aircraft licenses.");
+        const shifts = list(employee.shifts, shift =>
+          `<div class="shift-review-row"><span><strong>${escapeHtml(shift.flight_number || "Shift")}</strong><small>${new Date(shift.clocked_in_at).toLocaleString()} → ${shift.clocked_out_at ? new Date(shift.clocked_out_at).toLocaleString() : "Open"} · ${Number(shift.minutes_worked || 0)} minutes · ${Number(shift.robux_earned || 0).toLocaleString()} Robux</small></span></div>`, "No shift history.");
+        const manifests = list(employee.manifests, manifest =>
+          `<article class="card"><h3>${escapeHtml(manifest.flight_number)} · ${escapeHtml(manifest.status)}</h3>${list(manifest.passengers, passenger =>
+            `<div class="shift-review-row"><span><strong>${escapeHtml(passenger.passenger_name)} · ${escapeHtml(passenger.ticket_class)}</strong><small>Seat ${escapeHtml(passenger.seat_number || "—")} · ${escapeHtml(passenger.boarding_code || "—")}</small>${list(passenger.menu_orders, order =>
+              `<small>${escapeHtml(order.order_kind)} ${Number(order.order_number)}: ${escapeHtml(formatOrderItems(order.items))} · £${Number(order.total_price || 0).toLocaleString("en-GB")}</small>`, "No meal selections.")}</span></div>`, "No booked passengers.")}</article>`, "No active hosted or assigned flights.");
+        previewContent.innerHTML = `<div class="preview-readonly-banner"><strong>Read-only preview</strong><span>Actions are not available here. Data is fetched through an owner-guarded Supabase RPC.</span></div>
+          <article class="card stack"><div class="preview-profile-heading">${profile.discord_avatar_url ? `<img class="preview-avatar" src="${escapeHtml(profile.discord_avatar_url)}" alt="">` : ""}<div><p class="eyebrow">Member profile</p><h2>${escapeHtml(profile.roblox_username || profile.discord_display_name || "Member")}</h2></div></div>
+            <div class="flight-detail-grid">${field("Roblox username", profile.roblox_username)}${field("Discord display name", profile.discord_display_name)}${field("Synced rank", profile.rank_name)}${field("Total flight time", formatHours(profile.total_flight_minutes))}${field("Wallet balance", `£${Number(profile.wallet_balance || 0).toLocaleString("en-GB")}`)}${field("BA Miles", Number(view.miles?.balance || 0).toLocaleString("en-GB"))}${field("Membership", membership ? `${membership.tier} · expires ${new Date(membership.expires_at).toLocaleDateString()}` : "None")}${field("Robux owed", Number(profile.robux_owed || 0).toLocaleString("en-GB"))}${field("Total Robux earned", Number(profile.total_robux_earned || 0).toLocaleString("en-GB"))}</div>
+            <div><h3>Portal roles</h3><div class="license-roster">${roles}</div></div>
+            <div><h3>Profile badges</h3><div class="license-roster">${badges}</div></div>
+            <div><h3>Boarding passes</h3><div class="license-roster">${passes}</div></div>
+            <div><h3>Ticket inventory</h3><div class="license-roster">${tickets}</div></div>
+            <div><h3>Class unlocks</h3><div class="license-roster">${list(view.inventory?.class_unlocks, value => `<span class="license-chip">${escapeHtml(value)}</span>`, "No class unlocks.")}</div></div>
+          </article>
+          <article class="card stack"><div><p class="eyebrow">Employee Hub</p><h2>${employee.available ? "Employee access active" : "No accepted employee role"}</h2><p class="muted">Preview only · clock, pay, and profile actions are disabled.</p></div>
+            <div class="flight-detail-grid">${field("Synced rank", employee.rank_name)}${field("Flight hours", formatHours(employee.total_flight_minutes))}${field("Robux owed", Number(employee.robux_owed || 0).toLocaleString("en-GB"))}${field("Total Robux earned", Number(employee.total_robux_earned || 0).toLocaleString("en-GB"))}${field("Effective Robux / hour", `${Number(employee.effective_robux_rate || 0).toLocaleString("en-GB")} Robux`)}</div>
+            <div><h3>Aircraft licenses</h3><div class="license-roster">${licenses}</div></div>
+            <div><h3>Clock-in history</h3><div class="license-roster">${shifts}</div></div>
+            <div><h3>Hosted / assigned flight manifests</h3><div class="stack">${manifests}</div></div>
+          </article>`;
+      };
+      memberSelect.addEventListener("change", renderPreview);
+      await renderPreview();
+    }
+  }
   let tier = 0;
   for (let check = 4; check >= 1; check--) if (await hasTier(check)) { tier = check; break; }
-  if (!tier) {
+  if (!tier && !isOwner) {
     showMessage(qs("#global-message"), "Staff role required.", true);
-    qs("#staff-content").innerHTML = '<div class="card empty-state"><strong>No staff tools available</strong>Your current account does not hold a staff tier.</div>';
+    output.innerHTML = '<div class="card empty-state"><strong>No staff tools available</strong>Your current account does not hold a staff tier.</div>';
+    return;
+  }
+  if (!tier) {
+    qs("#tier-label").textContent = "Owner-only, read-only member preview";
+    output.innerHTML = '<div class="card empty-state"><strong>Preview only</strong>Your account has no staff tier, so no staff actions are available.</div>';
     return;
   }
   qs("#tier-label").textContent = `Access tier ${tier} · actions are checked again by Supabase`;
@@ -136,7 +238,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     const button = event.target.closest("[data-tab]");
     if (button) render(button.dataset.tab);
   });
-  const output = qs("#staff-content");
   const fail = error => showMessage(qs("#staff-message"), error.message, true);
   const success = text => showMessage(qs("#staff-message"), text);
   const reasonInput = `<div class="field"><label>Required reason / review note</label><input data-reason required></div>`;
@@ -224,7 +325,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       <div class="field"><label for="new-aircraft">Plane / aircraft</label><input id="new-aircraft" required></div><div class="field"><label for="new-license">Required aircraft license</label><input id="new-license" required></div>
       <div class="field"><label for="new-origin">From / origin</label><input id="new-origin" required></div><div class="field"><label for="new-destination">To / destination</label><input id="new-destination" required></div>
       <div class="field"><label for="new-date">Departure date</label><input id="new-date" type="date" required></div><div class="field"><label for="new-time">Departure time</label><input id="new-time" type="time" required></div>
-      <div class="field"><label for="new-arrival">Plane arrival time</label><input id="new-arrival" type="time"><small>Aircraft arrival / positioning time</small></div><div class="field"><label for="new-capacity">Passenger capacity</label><input id="new-capacity" type="number" value="100" min="1" required></div>
+      <div class="field"><label for="new-arrival">Plane arrival time</label><input id="new-arrival" type="time"><small>Aircraft arrival / positioning time</small></div><div class="field"><label for="new-capacity">Passenger capacity</label><input id="new-capacity" type="number" value="15" min="1" max="15" required><small>Maximum 15 passengers; the server has 20 total slots.</small></div>
       <div class="field"><label for="new-gate">Gate</label><input id="new-gate"></div><div class="field"><label for="new-boarding-start">Boarding starts</label><input id="new-boarding-start" type="time"></div>
       <div class="field"><label for="new-boarding-end">Boarding ends</label><input id="new-boarding-end" type="time"></div></div>
       <div><h3>Assign the flight crew</h3>${renderCrewFields("new")}</div>
@@ -241,7 +342,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         const cabins = flightClasses.filter(name => f.class_availability?.[name]);
         return `<tr data-flight-row="${f.id}"><td><strong>${escapeHtml(f.flight_number)}</strong></td><td>${escapeHtml(f.route_code || `${f.origin} → ${f.destination}`)}<br><small>${escapeHtml(f.aircraft)} · ${escapeHtml(cabins.join(", ") || "No cabins")}</small></td><td class="tabular-nums">${new Date(f.departure_at).toLocaleString()}</td><td><span class="status-pill status-${f.status.toLowerCase().replace(/\s+/g,"-")}">${escapeHtml(f.status)}</span></td><td><button class="button" data-manifest="${f.id}">Manifest</button></td><td><div class="table-actions"><button class="button" data-load-crew="${f.id}">Edit crew</button><select data-status="${f.id}" aria-label="New status for ${escapeHtml(f.flight_number)}">${["Scheduled","Boarding","Departing","In Air","Landed","Ended","Canceled"].map(s => `<option${s===f.status?" selected":""}>${s}</option>`).join("")}</select><button class="button" data-set-status="${f.id}">Update</button></div></td></tr>`;
       }).join("") || '<tr><td colspan="6"><div class="empty-state">No flights have been scheduled.</div></td></tr>'}
-      </tbody></table></div>
+      </tbody></table></div><section id="manifest-details" class="stack" aria-live="polite"></section>
       <article class="card stack"><div><p class="eyebrow">Approval queue</p><h2>Post-flight £5,000 rewards</h2><p class="muted">Review eligible crew and booked passengers. Rewards are paid only after approval.</p></div>${rewardMarkup}</article>
       <article class="card"><h2>Private jet charter requests</h2>${jetResult.data.map(item=>`<p>${item.priority?'<span class="status-pill status-review">VIP priority</span> ':''}${escapeHtml(item.jet_name)} · ${escapeHtml(item.display_name)} · ${new Date(item.requested_at).toLocaleString()} <button class="button" data-claim-jet="${item.request_id}">Claim</button> <button class="button" data-cancel-jet="${item.request_id}">Cancel · refund charter</button></p>`).join("")||"No requests."}</article>`;
     async function refreshCrew(prefix, requiredLicense, selectedAssignments) {
@@ -354,16 +455,54 @@ document.addEventListener("DOMContentLoaded", async () => {
       success(`Wallet rewards approved for ${Number(approvedCount)} member(s).`);
       renderFlights();
     });
-    output.querySelectorAll("[data-manifest]").forEach(button => button.onclick = async () => {
-      const [{ data, error: manifestError }, { data: directory, error: directoryError }] = await Promise.all([
-        db.from("bookings").select("user_id,ticket_class,seat_number,boarding_code,status,priority_boarding").eq("flight_id", button.dataset.manifest),
-        db.rpc("get_staff_directory")
+    async function loadManifest(flightId) {
+      const flight = flights.find(item => item.id === flightId);
+      const [{ data, error: manifestError }, { data: directory, error: directoryError }, { data: orders, error: ordersError }] = await Promise.all([
+        db.from("bookings").select("id,user_id,ticket_class,seat_number,boarding_code,status,priority_boarding,boarded_at").eq("flight_id", flightId),
+        db.rpc("get_staff_directory"),
+        db.from("flight_menu_orders").select("booking_id,order_kind,order_number,items,total_price").eq("flight_id", flightId).order("created_at")
       ]);
-      if (manifestError || directoryError) return fail(manifestError || directoryError);
+      if (manifestError || directoryError || ordersError) return fail(manifestError || directoryError || ordersError);
       const people = Object.fromEntries(directory.map(person => [person.user_id,person]));
+      const ordersByBooking = orders.reduce((grouped,order) => {
+        (grouped[order.booking_id] ||= []).push(order);
+        return grouped;
+      }, {});
       const sorted = [...data].sort((a,b) => Number(b.priority_boarding)-Number(a.priority_boarding));
-      alert(sorted.map(row => `${row.priority_boarding ? "★ PRIORITY · " : ""}${row.seat_number} · ${people[row.user_id]?.roblox_username || people[row.user_id]?.discord_display_name || "Passenger"} · ${row.ticket_class} · ${row.boarding_code} · ${row.status}`).join("\n") || "No passengers.");
-    });
+      const panel = qs("#manifest-details");
+      panel.innerHTML = `<article class="card stack"><div class="card-heading"><div><p class="eyebrow">Passenger manifest &amp; meals</p><h2>${escapeHtml(flight?.flight_number || "Flight")}</h2></div>
+        <span class="status-pill status-${(flight?.status || "").toLowerCase().replace(/\s+/g,"-")}">${escapeHtml(flight?.status || "")}</span></div>
+        <p class="muted">Confirm who boarded before ending the flight. Confirmed passengers earn BA Miles once the flight ends.</p>
+        ${sorted.length ? sorted.map(row => {
+          const passengerName = people[row.user_id]?.roblox_username || people[row.user_id]?.discord_display_name || "Passenger";
+          const service = (ordersByBooking[row.id] || []).map(order => {
+            const chosen = Object.entries(order.items || {}).flatMap(([category,items]) => items.map(item => `${category}: ${item}`)).join(" · ");
+            return `<div class="manifest-order"><strong>${order.order_kind === "complimentary_snack" ? "Complimentary snack" : `Meal service ${order.order_number}`}</strong><span>${escapeHtml(chosen)} · ${window.BA.money(order.total_price)}</span></div>`;
+          }).join("") || '<span class="muted">No menu orders</span>';
+          const canConfirm = ["Boarding","Departing","In Air","Landed"].includes(flight?.status) && ["Booked","Flown"].includes(row.status);
+          const attendanceStatus = row.boarded_at ? `Boarded · ${new Date(row.boarded_at).toLocaleString()}` : "Not confirmed boarded";
+          return `<div class="manifest-live-passenger"><div class="manifest-live-heading"><div><strong>${row.priority_boarding ? '<span class="status-pill status-open">Priority Boarding</span> · ' : ""}${escapeHtml(row.seat_number)} · ${escapeHtml(passengerName)}</strong><div class="muted">${escapeHtml(row.ticket_class)} · Pass ${escapeHtml(row.boarding_code)} · ${escapeHtml(row.status)}</div></div>
+            <div class="table-actions"><span class="status-pill ${row.boarded_at ? "status-open" : "status-pending"}">${escapeHtml(attendanceStatus)}</span>
+            <button class="button" data-mark-boarded="${escapeHtml(row.id)}" data-boarded="${row.boarded_at ? "true" : "false"}" ${canConfirm ? "" : "disabled"}>${row.boarded_at ? "Undo confirmation" : "Confirm boarded"}</button></div></div>
+            <div class="manifest-orders">${service}</div></div>`;
+        }).join("") : '<div class="empty-state">No passengers booked.</div>'}
+      </article>`;
+      panel.querySelectorAll("[data-mark-boarded]").forEach(button => button.onclick = async () => {
+        button.disabled = true;
+        const boarded = button.dataset.boarded !== "true";
+        const { error: attendanceError } = await db.rpc("set_passenger_boarded", {
+          target_booking: button.dataset.markBoarded,
+          boarded
+        });
+        if (attendanceError) {
+          button.disabled = false;
+          return fail(attendanceError);
+        }
+        success(boarded ? "Passenger marked as boarded. Miles are awarded when the flight ends." : "Boarding confirmation removed.");
+        await loadManifest(flightId);
+      });
+    }
+    output.querySelectorAll("[data-manifest]").forEach(button => button.onclick = () => loadManifest(button.dataset.manifest));
     output.querySelectorAll("[data-claim-jet]").forEach(button=>button.onclick=async()=>{
       const reason=prompt("Claim note:");
       if(!reason)return;
@@ -476,7 +615,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     const groups = [
       { title: "Payroll & rank rates", matches: key => key === "base_robux_rate" || key === "rank_rates" },
       { title: "Applications & employee safety", matches: key => key.startsWith("application_open_") || key === "reapply_cooldown_days" || key === "shift_safety_cap_hours" },
-      { title: "Store prices, expiry & memberships", matches: key => ["class_unlock_prices","ticket_prices","ticket_expiry_days","charter_tickets","charter_expiry_days","membership_tiers"].includes(key) },
+      { title: "Store prices, expiry, memberships & in-flight menu", matches: key => ["class_unlock_prices","ticket_prices","ticket_expiry_days","charter_tickets","charter_expiry_days","membership_tiers","inflight_menu"].includes(key) },
+      { title: "Passenger BA Miles & badges", matches: key => ["passenger_miles_per_flight","passenger_miles_badges","passenger_miles_shop"].includes(key) },
       { title: "Discord role mapping & channels", matches: key => ["discord_role_ids","discord_role_names","discord_channel_ids"].includes(key) }
     ];
     const settingsMarkup = groups.map(group => {
@@ -599,7 +739,9 @@ document.addEventListener("DOMContentLoaded", async () => {
       const reason=qs("#settings-reason").value.trim();if(!reason)return showMessage(qs("#staff-message"),"Reason is required.",true);
       for(const field of output.querySelectorAll("[data-setting]")){
         let value;try{value=JSON.parse(field.value);}catch{return showMessage(qs("#staff-message"),`Invalid JSON for ${field.dataset.setting}.`,true);}
-        const {error:e}=await db.rpc("set_system_setting",{setting_name:field.dataset.setting,setting_value:value,reason});
+        const rpcName=["passenger_miles_per_flight","passenger_miles_badges","passenger_miles_shop"].includes(field.dataset.setting)
+          ? "set_passenger_miles_setting" : "set_system_setting";
+        const {error:e}=await db.rpc(rpcName,{setting_name:field.dataset.setting,setting_value:value,reason});
         if(e)return fail(e);
       }success("Settings saved.");
     };

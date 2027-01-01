@@ -5,6 +5,12 @@
 </head><body>
 <header class="topbar"><div class="topbar-inner"><a class="brand" href="../">British Airways PTFS</a><nav class="nav"><a href="../">Flights</a><a href="../apply/">Apply</a><a id="employee-link" href="../dashboard/" hidden>Employee Hub</a><a id="staff-link" href="./" hidden>Staff Panel</a><button id="login-button" class="login-button">Login with Discord</button></nav></div></header>
 <main><p id="global-message" class="notice" role="status"></p><p class="eyebrow">Operations & administration</p><h1>Staff Panel</h1><p id="tier-label" class="subheading"></p>
+<section id="owner-preview" class="stack" hidden aria-labelledby="owner-preview-title">
+  <div class="card stack"><div><p class="eyebrow">Owner access</p><h2 id="owner-preview-title">Read-only member preview</h2><p class="muted">Preview a member's profile and Employee Hub. No actions are available in this view.</p></div>
+    <div class="field"><label for="owner-preview-member">Member</label><select id="owner-preview-member"></select></div>
+  </div>
+  <div id="owner-preview-content" class="stack" aria-live="polite"></div>
+</section>
 <div id="staff-tabs" class="tabs" aria-label="Staff access tiers"></div><p id="staff-message" class="notice" role="status"></p><section id="staff-content" class="stack" aria-live="polite">
   <div class="skeleton-card"></div><div class="skeleton-card"></div>
 </section></main>

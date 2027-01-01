@@ -1,5 +1,5 @@
 document.addEventListener("DOMContentLoaded", async () => {
-  const { db, qs, escapeHtml, showMessage, getSession, isEmployee } = window.BA;
+  const { db, qs, escapeHtml, money, showMessage, getSession, isEmployee } = window.BA;
   const session = await getSession();
   if (!session || !await isEmployee()) {
     showMessage(qs("#global-message"), "This page requires a signed-in employee role.", true);
@@ -27,6 +27,26 @@ document.addEventListener("DOMContentLoaded", async () => {
   if (flights.error || licenses.error) return showMessage(qs("#global-message"), (flights.error || licenses.error).message, true);
   qs("#shift-flight").innerHTML = flights.data.length ? flights.data.map(flight => `<option value="${flight.id}">${escapeHtml(flight.flight_number)} · ${escapeHtml(flight.status)}</option>`).join("") : '<option value="">No active flights available</option>';
   qs("#license-list").innerHTML = licenses.data.length ? licenses.data.map(item => `<li class="license-chip">${escapeHtml(item.aircraft)}</li>`).join("") : '<li class="muted">No aircraft licenses recorded.</li>';
+  async function renderAssignedManifests() {
+    const { data, error: manifestError } = await db.rpc("get_assigned_flight_manifest");
+    if (manifestError) return showMessage(qs("#global-message"), manifestError.message, true);
+    const flightsById = new Map();
+    for (const row of data) {
+      if (!flightsById.has(row.flight_id)) flightsById.set(row.flight_id, { flightNumber: row.flight_number, status: row.flight_status, passengers: [] });
+      if (row.booking_id) flightsById.get(row.flight_id).passengers.push(row);
+    }
+    qs("#assigned-manifests").innerHTML = flightsById.size ? [...flightsById.values()].map(flight => `<article class="card stack">
+      <div class="card-heading"><div><p class="eyebrow">Passenger manifest</p><h2>${escapeHtml(flight.flightNumber)}</h2></div><span class="status-pill status-${flight.status.toLowerCase().replaceAll(" ","-")}">${escapeHtml(flight.status)}</span></div>
+      ${flight.passengers.length ? `<div class="manifest-passenger-list">${flight.passengers.map(passenger => {
+        const orders = passenger.menu_orders || [];
+        const service = orders.length ? orders.map(order => {
+          const choices = Object.entries(order.items || {}).flatMap(([category,items]) => items.map(item => `${category}: ${item}`)).join(" · ");
+          return `<div class="manifest-order"><strong>${order.order_kind === "complimentary_snack" ? "Complimentary snack" : `Meal service ${order.order_number}`}</strong><span>${escapeHtml(choices)} · ${money(order.total_price)}</span></div>`;
+        }).join("") : '<span class="muted">No menu orders</span>';
+        return `<div class="manifest-passenger"><div class="manifest-passenger-heading"><strong>${escapeHtml(passenger.passenger_name)}</strong><span>${passenger.priority_boarding ? '<span class="status-pill status-open">Priority Boarding</span> · ' : ""}${escapeHtml(passenger.seat_number)} · ${escapeHtml(passenger.ticket_class)} · Pass ${escapeHtml(passenger.boarding_code)}</span></div><div class="manifest-orders">${service}</div></div>`;
+      }).join("")}</div>` : '<div class="empty-state">No passengers booked.</div>'}
+    </article>`).join("") : '<div class="card empty-state">No active flights are assigned to you.</div>';
+  }
   let activeTimer;
   function updateActiveStatus(openShift) {
     const status = qs("#active-status");
@@ -64,7 +84,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   qs("#clock-out").addEventListener("click", async () => {
     const { error: actionError } = await db.rpc("clock_out");
     showMessage(qs("#shift-message"), actionError ? actionError.message : "Clocked out and payroll recorded.", Boolean(actionError));
-    await refreshShifts();
+    await Promise.all([refreshShifts(), renderAssignedManifests()]);
   });
   await refreshShifts();
 });

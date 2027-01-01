@@ -1,25 +1,52 @@
 document.addEventListener("DOMContentLoaded", async () => {
   const { db, qs, escapeHtml, money, showMessage, getSession } = window.BA;
+  const demoMode = new URLSearchParams(window.location.search).get("demo") === "1"
+    && ["localhost", "127.0.0.1", "::1"].includes(window.location.hostname);
+  if (demoMode) {
+    showMessage(qs("#global-message"), "Read-only BA Miles Shop demo. Sample balances and rewards; nothing is connected or saved.");
+    qs("#wallet").innerHTML = `Wallet balance <strong class="wallet-amount tabular-nums">${money(12450)}</strong>`;
+    ["#unlocks","#tickets-for-sale","#charters","#memberships","#charter-requests"].forEach(selector => {
+      qs(selector).innerHTML = '<div class="card empty-state">This preview focuses on the BA Miles Shop. Sign in to view live store items.</div>';
+    });
+    const balance = 75;
+    qs("#miles-balance").innerHTML = `BA Miles balance <strong class="tabular-nums">${balance}</strong> · 25 miles per host-confirmed completed flight. <a href="../profile/?demo=1">View sample badges</a>`;
+    const demoOffers = [
+      { key: "golden_wings_badge", name: "Golden Wings Badge", description: "Permanent profile collectible · Exclusive.", cost: 75, button: "Redeem · 75 miles", rarity: "Exclusive badge" }
+    ];
+    qs("#miles-shop").innerHTML = demoOffers.map(offer => `<article class="card stack interactive-card product-card">
+      <div><p class="eyebrow">Profile collectible</p><h3>${escapeHtml(offer.name)}</h3>
+      <p class="muted product-description">${escapeHtml(offer.description)}</p><p class="product-price tabular-nums">${offer.cost} BA Miles</p>
+      ${offer.rarity ? `<small class="muted">${escapeHtml(offer.rarity)} · shown on your profile</small>` : ""}</div>
+      <button class="button primary" disabled>${escapeHtml(offer.button)}</button>
+    </article>`).join("");
+    qs("#inventory").innerHTML = '<tr><td colspan="5"><div class="empty-state">Sample preview only · no inventory is connected.</div></td></tr>';
+    return;
+  }
   const session = await getSession();
   if (!session) {
     showMessage(qs("#global-message"), "Login with Discord to purchase and view inventory.", true);
     ["#unlocks", "#tickets-for-sale", "#charters", "#memberships", "#charter-requests"].forEach(selector => {
       qs(selector).innerHTML = '<div class="card empty-state"><strong>Sign in to browse the store</strong>Your balance and available items will appear here.</div>';
     });
+    qs("#miles-balance").textContent = "Sign in to view your BA Miles.";
+    qs("#miles-shop").innerHTML = '<div class="card empty-state"><strong>Sign in to browse the BA Miles Shop</strong>Earn miles by attending completed flights.</div>';
     qs("#inventory").innerHTML = '<tr><td colspan="5"><div class="empty-state">Sign in to view your tickets.</div></td></tr>';
     return;
   }
-  const [userResult, settingsResult, unlockResult, inventoryResult, membershipResult, charterRequestResult] = await Promise.all([
+  const [userResult, settingsResult, unlockResult, inventoryResult, membershipResult, charterRequestResult, milesResult, badgesResult] = await Promise.all([
     db.from("users").select("wallet_balance").eq("id", session.user.id).single(),
     db.from("system_settings").select("setting_key,setting_value").in("setting_key", [
-      "class_unlock_prices","ticket_prices","charter_tickets","ticket_expiry_days","charter_expiry_days","membership_tiers"
+      "class_unlock_prices","ticket_prices","charter_tickets","ticket_expiry_days","charter_expiry_days","membership_tiers",
+      "passenger_miles_per_flight","passenger_miles_badges","passenger_miles_shop"
     ]),
     db.from("class_unlocks").select("class_name").eq("user_id", session.user.id),
     db.from("ticket_inventory").select("id,ticket_name,ticket_kind,expires_at,used_at,purchase_price").eq("user_id", session.user.id).order("purchased_at", { ascending: false }),
     db.from("vip_memberships").select("id,membership_tier,purchased_at,expires_at,last_claim_at,total_earned,last_weekly_ticket_at").eq("user_id", session.user.id).order("purchased_at", { ascending: false }),
-    db.from("private_jet_requests").select("id,jet_name,status,requested_at").eq("user_id", session.user.id).order("requested_at", { ascending: false })
+    db.from("private_jet_requests").select("id,jet_name,status,requested_at").eq("user_id", session.user.id).order("requested_at", { ascending: false }),
+    db.from("passenger_miles_balances").select("balance").eq("user_id", session.user.id).maybeSingle(),
+    db.from("passenger_badges").select("badge_key").eq("user_id", session.user.id)
   ]);
-  const failed = [userResult, settingsResult, unlockResult, inventoryResult, membershipResult, charterRequestResult].find(result => result.error);
+  const failed = [userResult, settingsResult, unlockResult, inventoryResult, membershipResult, charterRequestResult, milesResult, badgesResult].find(result => result.error);
   if (failed) return showMessage(qs("#global-message"), failed.error.message, true);
   const settings = Object.fromEntries(settingsResult.data.map(item => [item.setting_key, item.setting_value]));
   const membershipTiers = settings.membership_tiers || {};
@@ -33,7 +60,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   const activeTier = activeMembership?.membership_tier || null;
   const memberConfig = membershipTiers[activeTier] || {};
   const unlocked = new Set(unlockResult.data.map(item => item.class_name));
+  const milesBalance = Number(milesResult.data?.balance || 0);
+  const ownedBadges = new Set(badgesResult.data.map(item => item.badge_key));
   qs("#wallet").innerHTML = `Wallet balance <strong class="wallet-amount tabular-nums">${money(userResult.data.wallet_balance)}</strong>`;
+  qs("#miles-balance").innerHTML = `BA Miles balance <strong class="tabular-nums">${milesBalance.toLocaleString("en-GB")}</strong> · Earn ${Number(settings.passenger_miles_per_flight || 25)} miles for each host-confirmed completed flight.`;
   const discountPrice = (price, percent) => Math.round(Number(price) * (100 - Number(percent || 0)) / 100);
   const itemDescription = (name, kind, expiryDays) => {
     if (kind === "ticket") return `Use one ticket to book a flight in this cabin. Expires after ${expiryDays} days if unused.`;
@@ -121,6 +151,20 @@ document.addEventListener("DOMContentLoaded", async () => {
     </article>`;
   }).join("");
   qs("#memberships").innerHTML = memberCards;
+  const badgeDefinitions = Object.fromEntries((settings.passenger_miles_badges || []).map(badge => [badge.key,badge]));
+  const milesOffers = settings.passenger_miles_shop?.offers || [];
+  qs("#miles-shop").innerHTML = milesOffers.length ? milesOffers.map(offer => {
+    const cost = Number(offer.miles_cost || 0);
+    const alreadyOwned = ownedBadges.has(offer.badge_key);
+    const short = alreadyOwned ? "Collected"
+      : milesBalance < cost ? "Not enough BA Miles" : `Redeem · ${cost.toLocaleString("en-GB")} miles`;
+    return `<article class="card stack interactive-card product-card">
+      <div><p class="eyebrow">Profile badge</p><h3>${escapeHtml(offer.name || "Miles reward")}</h3>
+      <p class="muted product-description">${escapeHtml(offer.description || "")}</p><p class="product-price tabular-nums">${cost.toLocaleString("en-GB")} BA Miles</p>
+      ${offer.badge_key && badgeDefinitions[offer.badge_key] ? `<small class="muted">${escapeHtml(badgeDefinitions[offer.badge_key].rarity || "Collectible")} · shown on your profile</small>` : ""}</div>
+      <button class="button primary" data-miles-item="${escapeHtml(offer.key)}" ${cost <= 0 || alreadyOwned || milesBalance < cost ? "disabled" : ""}>${escapeHtml(short)}</button>
+    </article>`;
+  }).join("") : '<div class="card empty-state">The BA Miles Shop has no rewards listed yet.</div>';
   qs("#charter-requests").innerHTML = charterRequestResult.data.length
     ? charterRequestResult.data.map(request => `<article class="card flight-row">
         <div><strong>${escapeHtml(request.jet_name)}</strong><p class="muted">${escapeHtml(request.status)} · ${new Date(request.requested_at).toLocaleString()}</p></div>
@@ -132,6 +176,16 @@ document.addEventListener("DOMContentLoaded", async () => {
     const { error } = await db.rpc("purchase_store_item", { item_name: button.dataset.name, item_kind: button.dataset.kind });
     showMessage(qs("#store-message"), error ? error.message : "Purchase complete.", Boolean(error));
     if (!error) window.location.reload();
+  }));
+  qs("#miles-shop").querySelectorAll("[data-miles-item]").forEach(button => button.addEventListener("click", async () => {
+    button.disabled = true;
+    const { data, error } = await db.rpc("purchase_miles_shop_item", { item_key: button.dataset.milesItem });
+    if (error) {
+      button.disabled = false;
+      return showMessage(qs("#miles-message"), error.message, true);
+    }
+    showMessage(qs("#miles-message"), `${data.reward_name} redeemed. ${Number(data.balance).toLocaleString("en-GB")} BA Miles remain.`);
+    window.location.reload();
   }));
   qs("[data-claim-vip]")?.addEventListener("click", async event => {
     const button = event.currentTarget;

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>In-flight Menu · British Airways PTFS</title>
+<link rel="stylesheet" href="../assets/site.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="../assets/config.js" defer></script><script src="../assets/app.js" defer></script><script src="../assets/menu.js" defer></script>
+</head>
+<body>
+<header class="topbar"><div class="topbar-inner"><a class="brand" href="../">British Airways PTFS</a><nav class="nav"><a href="../">Flights</a><a href="../store/">Store</a><a href="../profile/">Profile</a><a id="employee-link" href="../dashboard/" hidden>Employee Hub</a><a id="staff-link" href="../staff/" hidden>Staff Panel</a><button id="login-button" class="login-button">Login with Discord</button></nav></div></header>
+<main>
+  <p id="global-message" class="notice" role="status"></p>
+  <p class="eyebrow">Onboard service</p><h1>In-flight Menu</h1>
+  <p id="menu-flight-info" class="subheading">Open this page from an active boarding pass while the flight is In Air.</p>
+  <p id="menu-message" class="notice" role="status"></p>
+  <section id="meal-order-panel" class="stack"></section>
+  <section><h2 class="section-title">Your orders</h2><div id="meal-order-history" class="stack"></div></section>
+</main>
+</body>
+</html>

@@ -88,7 +88,7 @@ create table public.flights (
   discord_guild_id text,
   discord_channel_id text,
   discord_message_id text,
-  passenger_capacity integer not null default 100 check (passenger_capacity > 0),
+  passenger_capacity integer not null default 15 check (passenger_capacity between 1 and 15),
   class_availability jsonb not null default '{"Economy":true,"Premium Economy":true,"Business":true,"First Class":true}'::jsonb,
   notes text not null default '',
   host_info text not null default '',
@@ -222,6 +222,7 @@ create table public.bookings (
   seat_number text not null,
   boarding_code text not null unique default upper(substr(encode(gen_random_bytes(6),'hex'),1,8)),
   priority_boarding boolean not null default false,
+  boarded_at timestamptz,
   status text not null default 'Booked' check (status in ('Booked','Canceled','Refunded','Flown')),
   booked_at timestamptz not null default now(),
   canceled_at timestamptz,
@@ -230,6 +231,50 @@ create table public.bookings (
 );
 create trigger bookings_queue_discord_sync after insert or update or delete on public.bookings
 for each row execute function public.enqueue_booking_flight_sync();
+
+create table public.passenger_miles_balances (
+  user_id uuid primary key references public.users(id) on delete cascade,
+  balance bigint not null default 0 check (balance >= 0),
+  updated_at timestamptz not null default now()
+);
+
+create table public.passenger_miles_ledger (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references public.users(id) on delete cascade,
+  miles_delta bigint not null check (miles_delta <> 0),
+  event_kind text not null check (event_kind in ('flight_award','shop_redemption')),
+  source_booking_id uuid references public.bookings(id) on delete set null,
+  shop_item_key text,
+  details text not null default '',
+  created_at timestamptz not null default now(),
+  check ((event_kind='flight_award' and miles_delta>0)
+      or (event_kind='shop_redemption' and miles_delta<0 and shop_item_key is not null))
+);
+create unique index passenger_miles_once_per_booking_idx
+  on public.passenger_miles_ledger(source_booking_id) where event_kind='flight_award';
+create index passenger_miles_ledger_user_idx on public.passenger_miles_ledger(user_id,created_at desc);
+
+create table public.passenger_badges (
+  user_id uuid not null references public.users(id) on delete cascade,
+  badge_key text not null,
+  source text not null check (source in ('flight_milestone','miles_shop')),
+  earned_at timestamptz not null default now(),
+  primary key (user_id,badge_key)
+);
+
+create table public.flight_menu_orders (
+  id uuid primary key default gen_random_uuid(),
+  booking_id uuid not null references public.bookings(id) on delete cascade,
+  flight_id uuid not null references public.flights(id) on delete cascade,
+  user_id uuid not null references public.users(id) on delete cascade,
+  order_kind text not null check (order_kind in ('meal','complimentary_snack')),
+  order_number integer not null check (order_number>0),
+  items jsonb not null check (jsonb_typeof(items)='object'),
+  total_price bigint not null check (total_price>=0),
+  created_at timestamptz not null default now(),
+  unique(booking_id,order_kind,order_number)
+);
+create index flight_menu_orders_flight_idx on public.flight_menu_orders(flight_id,created_at);
 
 create table public.flight_wallet_rewards (
   id uuid primary key default gen_random_uuid(),
@@ -476,6 +521,10 @@ insert into public.system_settings (setting_key, setting_value, description) val
   ('charter_tickets','{"Diamond DA50":5000,"Cessna 402":10000,"Cirrus Vision SF50":15000,"Bombardier Learjet":35000,"Luxury B787":40000,"Luxury A350":50000}'::jsonb,'Private jet charter ticket prices'),
   ('charter_expiry_days','14'::jsonb,'Expiry for charter tickets'),
   ('membership_tiers','{"frequent_flyer":{"price":5000,"duration_days":30,"ticket_discount_percent":15,"charter_discount_percent":0,"class_ticket_expiry_days":10,"charter_ticket_expiry_days":14,"work_daily_bonus_percent":20,"weekly_free_ticket_cooldown_days":7,"reward_amount":0,"reward_interval_hours":0,"reward_cap":0},"executive_club":{"price":25000,"duration_days":30,"ticket_discount_percent":25,"charter_discount_percent":10,"class_ticket_expiry_days":7,"charter_ticket_expiry_days":14,"work_daily_bonus_percent":0,"weekly_free_ticket_cooldown_days":7,"reward_amount":0,"reward_interval_hours":0,"reward_cap":0},"vip_member_status":{"price":100000,"duration_days":30,"ticket_discount_percent":35,"charter_discount_percent":20,"class_ticket_expiry_days":7,"charter_ticket_expiry_days":21,"work_daily_bonus_percent":0,"weekly_free_ticket_cooldown_days":0,"reward_amount":1000,"reward_interval_hours":4,"reward_cap":300000}}'::jsonb,'Prices, duration, discounts, expiry extensions, payout and weekly ticket limits for memberships'),
+  ('inflight_menu','{"Economy":{"Drinks":{"Cola":2,"Sprite":2,"Coffee":2,"Tea":2,"Water":2},"Food":{"Chicken meal":8,"Beef meal":8,"Fish meal":8,"Vegan meal":8},"Snacks":{"Chocolate bar":3,"Crackers":2}},"Premium Economy":{"Drinks":{"Cola":3,"Sprite":3,"Orange juice":3,"Apple juice":3,"Hot chocolate":3,"Sparkling water":3},"Food":{"Grilled chicken with herb rice":14,"Braised beef with mashed potatoes":14,"Baked fish with vegetables":14,"Vegan pasta with roasted vegetables":14},"Desserts":{"Chocolate brownie":5,"Cheesecake":5},"Snacks":{"Mixed nuts":3,"Crackers":3}},"Business":{"Welcome Drink":{"Orange juice":3,"Champagne":8,"Sparkling water":3,"Coffee or tea":3},"Drinks":{"Lemonade":4,"Orange juice":4,"Apple juice":4,"Sparkling water":5,"White wine":8,"Champagne":10,"Hot chocolate":4},"Food":{"Grilled chicken with creamy pasta":25,"Braised beef with mashed potatoes":25,"Salmon with rice and vegetables":28,"Vegetarian lasagna":22,"Vegan curry with rice":20},"Sides":{"Fresh salad":6,"Bread roll with butter":6},"Desserts":{"Cheesecake":8,"Chocolate cake":8,"Fruit cup":6},"Snacks":{"Mixed nuts":5}},"First Class":{"Welcome Drink":{"Orange juice":0,"Champagne":0,"Sparkling water":0,"Coffee or tea":0},"Drinks":{"Lemonade":0,"Orange juice":0,"Apple juice":0,"Mango juice":0,"Sparkling water":0,"Premium red wine":0,"Premium white wine":0,"Rose wine":0,"Champagne":0},"Appetisers":{"Caesar salad":0,"Tomato basil soup":0,"Shrimp cocktail":0,"Cheese and cracker plate":0},"Food":{"Wagyu beef filet with truffle mashed potatoes":0,"Lobster thermidor with butter sauce":0,"Truffle risotto with parmesan":0,"Lamb rack with rosemary jus":0,"Sushi and sashimi platter":0},"Sides":{"Truffle fries":0,"Buttered asparagus":0,"Saffron rice":0,"Fresh artisan bread basket":0,"Mediterranean couscous salad":0},"Desserts":{"Chocolate lava cake with vanilla ice cream":0,"Mango and passion fruit cheesecake":0,"Fresh tropical fruit platter":0,"Fine cheese board with honey and nuts":0,"Baklava with pistachio":0},"Snacks":{"Chocolate bar":0,"Mixed nuts":0,"Crackers":0}}}'::jsonb,'In-flight menu item prices by cabin in GBP'),
+  ('passenger_miles_per_flight','25'::jsonb,'BA Miles awarded per host-confirmed attended flight'),
+  ('passenger_miles_badges','[{"key":"first_flight","name":"First Flight","description":"Completed your first attended flight.","flights_required":1,"rarity":"Common"},{"key":"frequent_traveller","name":"Frequent Traveller","description":"Completed 5 attended flights.","flights_required":5,"rarity":"Uncommon"},{"key":"route_explorer","name":"Route Explorer","description":"Completed 10 attended flights.","flights_required":10,"rarity":"Rare"},{"key":"silver_wings","name":"Silver Wings","description":"Completed 25 attended flights.","flights_required":25,"rarity":"Epic"},{"key":"ba_legend","name":"BA Legend","description":"Completed 50 attended flights.","flights_required":50,"rarity":"Legendary"},{"key":"golden_wings","name":"Golden Wings","description":"An exclusive badge redeemed in the BA Miles Shop.","rarity":"Exclusive"}]'::jsonb,'Passenger badge definitions and attended-flight milestones'),
+  ('passenger_miles_shop','{"offers":[{"key":"golden_wings_badge","name":"Golden Wings Badge","description":"A permanent Miles Shop exclusive profile badge.","miles_cost":75,"reward_type":"badge","badge_key":"golden_wings"}]}'::jsonb,'Configurable badge-only BA Miles Shop rewards and prices'),
   ('vip_membership','{"price":100000,"duration_days":30,"reward_amount":1000,"reward_interval_hours":4,"reward_cap":300000}'::jsonb,'Legacy VIP compatibility settings; edit membership_tiers for current behavior'),
   ('discord_role_ids','{}'::jsonb,'Map role keys to Discord role IDs'),
   ('discord_role_names','{"employee":"Employee","flight_host":"Flight Host","full_admin":"FlyCoreX - Admin","pilot":"Pilot","atc":"Air Traffic Control","ground_operations":"Ground Operator","flight_attendant":"Flight Attendant","escort_pilot":"Trial Escort Pilot","coast_guard":"Coast Guard","boarding_agent":"Boarding Agent","airport_worker":"Airport Worker","rank:trial_pilot":"Trial Pilot","rank:junior_pilot":"Junior Pilot","rank:pilot":"Pilot","rank:senior_pilot":"Senior Pilot","rank:lead_pilot":"Lead Pilot","rank:trial_air_traffic_control":"Trial Air Traffic Control","rank:junior_air_traffic_control":"Junior Air Traffic Control","rank:air_traffic_control":"Air Traffic Control","rank:senior_air_traffic_control":"Senior Air Traffic Control","rank:lead_air_traffic_control":"Lead Air Traffic Control","rank:trial_ground_operator":"Trial Ground Operator","rank:junior_ground_operator":"Junior Ground Operator","rank:ground_operator":"Ground Operator","rank:senior_ground_operator":"Senior Ground Operator","rank:lead_ground_operator":"Lead Ground Operator","rank:trial_flight_attendant":"Trial Flight Attendant","rank:junior_flight_attendant":"Junior Flight Attendant","rank:flight_attendant":"Flight Attendant","rank:senior_flight_attendant":"Senior Flight Attendant","rank:lead_flight_attendant":"Lead Flight Attendant","rank:trial_escort_pilot":"Trial Escort Pilot","rank:junior_escort_pilot":"Junior Escort Pilot","rank:lead_escort_pilot":"Lead Escort Pilot"}'::jsonb,'Employee Discord roles only; Flight Host and Full Admin are read only for command permissions'),
@@ -488,6 +537,11 @@ insert into public.system_settings (setting_key, setting_value, description) val
   ('application_open_Coast Guard','true'::jsonb,'Coast Guard application availability'),
   ('application_open_Boarding Agent','true'::jsonb,'Boarding Agent application availability')
 on conflict (setting_key) do nothing;
+update public.system_settings
+set setting_value=jsonb_set(setting_value,'{Business,Snacks}',
+  '{"Mixed nuts":5,"Crackers":3,"Pretzels":4,"Chocolate bar":4}'::jsonb,true)
+where setting_key='inflight_menu'
+  and setting_value->'Business'->'Snacks'='{"Mixed nuts":5}'::jsonb;
 update public.system_settings
 set setting_value = jsonb_set(setting_value,'{full_admin}',to_jsonb('FlyCoreX - Admin'::text),true)
 where setting_key='discord_role_names'
@@ -572,6 +626,9 @@ create trigger audit_applications after insert or update or delete on public.app
 create trigger audit_settings after insert or update or delete on public.system_settings for each row execute function public.write_audit_row();
 create trigger audit_shifts after insert or update or delete on public.clock_sessions for each row execute function public.write_audit_row();
 create trigger audit_bookings after insert or update or delete on public.bookings for each row execute function public.write_audit_row();
+create trigger audit_flight_menu_orders after insert or update or delete on public.flight_menu_orders for each row execute function public.write_audit_row();
+create trigger audit_passenger_miles_ledger after insert or update or delete on public.passenger_miles_ledger for each row execute function public.write_audit_row();
+create trigger audit_passenger_badges after insert or update or delete on public.passenger_badges for each row execute function public.write_audit_row();
 create trigger audit_inventory after insert or update or delete on public.ticket_inventory for each row execute function public.write_audit_row();
 create trigger audit_licenses after insert or update or delete on public.aircraft_licenses for each row execute function public.write_audit_row();
 create trigger audit_jet_requests after insert or update or delete on public.private_jet_requests for each row execute function public.write_audit_row();
@@ -607,6 +664,313 @@ end;
 $$;
 create trigger flights_queue_wallet_rewards after update of status on public.flights
 for each row execute function public.queue_flight_wallet_rewards();
+
+create or replace function public.set_passenger_boarded(target_booking uuid, boarded boolean)
+returns jsonb language plpgsql security definer set search_path=public
+as $$
+declare booked record; new_boarded_at timestamptz;
+begin
+  if auth.uid() is null or not public.current_user_has_tier(1) then
+    raise exception 'Flight Host tier required';
+  end if;
+  if boarded is null then raise exception 'Boarding confirmation must be true or false'; end if;
+  select b.id,b.status,b.boarded_at,f.status as flight_status,f.flight_number
+    into booked
+  from public.bookings b join public.flights f on f.id=b.flight_id
+  where b.id=target_booking for update of b,f;
+  if not found then raise exception 'Booking not found'; end if;
+  if booked.status not in ('Booked','Flown')
+     or booked.flight_status not in ('Boarding','Departing','In Air','Landed') then
+    raise exception 'Boarding confirmation is closed for this booking';
+  end if;
+  new_boarded_at := case when boarded then coalesce(booked.boarded_at,now()) else null end;
+  if booked.boarded_at is distinct from new_boarded_at then
+    perform set_config('app.reason','Flight Host attendance confirmation for '||booked.flight_number,true);
+    update public.bookings set boarded_at=new_boarded_at where id=target_booking;
+  end if;
+  return jsonb_build_object('boarded',new_boarded_at is not null,'boarded_at',new_boarded_at);
+end;
+$$;
+
+create or replace function public.award_passenger_miles_on_flight_end()
+returns trigger language plpgsql security definer set search_path=public
+as $$
+declare miles_award bigint; badge_catalog jsonb; awarded_user_id uuid; completed_flights integer; badge_def jsonb;
+begin
+  if new.status='Ended' and old.status is distinct from new.status and old.status<>'Canceled' then
+    select (setting_value #>> '{}')::bigint into miles_award
+      from public.system_settings where setting_key='passenger_miles_per_flight';
+    select setting_value into badge_catalog
+      from public.system_settings where setting_key='passenger_miles_badges';
+    if miles_award is null or miles_award<=0 then raise exception 'Passenger miles award is not configured'; end if;
+    if jsonb_typeof(badge_catalog)<>'array' then raise exception 'Passenger badge catalog is not configured'; end if;
+    perform set_config('app.reason','Verified passenger attendance reward for '||new.flight_number,true);
+    for awarded_user_id in
+      insert into public.passenger_miles_ledger(user_id,miles_delta,event_kind,source_booking_id,details)
+      select b.user_id,miles_award,'flight_award',b.id,new.flight_number
+      from public.bookings b
+      where b.flight_id=new.id and b.status='Flown' and b.boarded_at is not null
+      on conflict (source_booking_id) where event_kind='flight_award' do nothing
+      returning user_id
+    loop
+      insert into public.passenger_miles_balances(user_id,balance)
+        values(awarded_user_id,0) on conflict(user_id) do nothing;
+      update public.passenger_miles_balances
+        set balance=balance+miles_award,updated_at=now()
+        where user_id=awarded_user_id;
+      select count(*) into completed_flights from public.passenger_miles_ledger
+        where user_id=awarded_user_id and event_kind='flight_award';
+      for badge_def in
+        select value from jsonb_array_elements(badge_catalog) as definitions(value)
+        where nullif(value->>'flights_required','') is not null
+          and (value->>'flights_required')::integer<=completed_flights
+      loop
+        insert into public.passenger_badges(user_id,badge_key,source)
+          values(awarded_user_id,badge_def->>'key','flight_milestone')
+          on conflict(user_id,badge_key) do nothing;
+      end loop;
+    end loop;
+  end if;
+  return new;
+end;
+$$;
+create trigger flights_award_passenger_miles after update of status on public.flights
+for each row execute function public.award_passenger_miles_on_flight_end();
+
+create or replace function public.purchase_miles_shop_item(item_key text)
+returns jsonb language plpgsql security definer set search_path=public
+as $$
+declare shop_config jsonb; badge_catalog jsonb; offer jsonb; item_cost bigint;
+  new_balance bigint; reward_badge text;
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  select setting_value into shop_config from public.system_settings where setting_key='passenger_miles_shop';
+  if jsonb_typeof(shop_config->'offers') is distinct from 'array' then raise exception 'BA Miles Shop is not configured'; end if;
+  select value into offer from jsonb_array_elements(shop_config->'offers') as offers(value)
+    where value->>'key'=item_key;
+  if offer is null then raise exception 'Miles Shop item not found'; end if;
+  item_cost := (offer->>'miles_cost')::bigint;
+  if item_cost is null or item_cost<=0 or offer->>'reward_type' is distinct from 'badge' then
+    raise exception 'Miles Shop only sells configured badges';
+  end if;
+  reward_badge := offer->>'badge_key';
+  if reward_badge is null then raise exception 'Miles Shop badge is not configured'; end if;
+
+  insert into public.passenger_miles_balances(user_id,balance)
+    values(auth.uid(),0) on conflict(user_id) do nothing;
+  select balance into new_balance from public.passenger_miles_balances
+    where user_id=auth.uid() for update;
+  if new_balance<item_cost then raise exception 'Not enough BA Miles'; end if;
+
+  select settings.setting_value into badge_catalog from public.system_settings settings where setting_key='passenger_miles_badges';
+  if jsonb_typeof(badge_catalog) is distinct from 'array' or not exists(
+    select 1 from jsonb_array_elements(badge_catalog) as definitions(value)
+    where value->>'key'=reward_badge
+  ) then raise exception 'Miles Shop badge is not configured'; end if;
+  if exists(select 1 from public.passenger_badges where user_id=auth.uid() and badge_key=reward_badge) then
+    raise exception 'You already own this badge';
+  end if;
+
+  update public.passenger_miles_balances
+    set balance=balance-item_cost,updated_at=now()
+    where user_id=auth.uid() returning balance into new_balance;
+  perform set_config('app.reason','BA Miles Shop redemption: '||item_key,true);
+  insert into public.passenger_miles_ledger(user_id,miles_delta,event_kind,shop_item_key,details)
+    values(auth.uid(),-item_cost,'shop_redemption',item_key,coalesce(offer->>'name',item_key));
+  insert into public.passenger_badges(user_id,badge_key,source)
+    values(auth.uid(),reward_badge,'miles_shop');
+  return jsonb_build_object('balance',new_balance,'reward_type','badge',
+    'reward_name',coalesce(offer->>'name',item_key));
+end;
+$$;
+
+create or replace function public.set_passenger_miles_setting(setting_name text, setting_value jsonb, reason text)
+returns void language plpgsql security definer set search_path=public
+as $$
+declare config_entry jsonb; badge_catalog jsonb; required_flights numeric; miles_cost numeric; item_key text;
+begin
+  if auth.uid() is null or not public.current_user_has_tier(4) then raise exception 'Full Admin tier required'; end if;
+  if trim(coalesce(reason,''))='' then raise exception 'A reason is required'; end if;
+  if setting_name='passenger_miles_per_flight' then
+    if jsonb_typeof(setting_value) is distinct from 'number' then raise exception 'Miles per flight must be a JSON number'; end if;
+    miles_cost := (setting_value #>> '{}')::numeric;
+    if miles_cost<1 or miles_cost>1000 or miles_cost<>trunc(miles_cost) then
+      raise exception 'Miles per flight must be a whole number between 1 and 1,000';
+    end if;
+  elsif setting_name='passenger_miles_badges' then
+    if jsonb_typeof(setting_value) is distinct from 'array' then raise exception 'Badge catalog must be a JSON array'; end if;
+    for config_entry in select value from jsonb_array_elements(setting_value) as badges(value) loop
+      if jsonb_typeof(config_entry) is distinct from 'object'
+         or coalesce(config_entry->>'key','') !~ '^[a-z0-9_]+$'
+         or nullif(trim(config_entry->>'name'),'') is null
+         or jsonb_typeof(config_entry->'description') is distinct from 'string' then
+        raise exception 'Each badge needs a lowercase key, name, and description';
+      end if;
+      if config_entry ? 'flights_required' and jsonb_typeof(config_entry->'flights_required')<>'null' then
+        if jsonb_typeof(config_entry->'flights_required')<>'number' then
+          raise exception 'Badge flight milestones must be whole numbers';
+        end if;
+        required_flights := (config_entry->>'flights_required')::numeric;
+        if required_flights<1 or required_flights<>trunc(required_flights) then
+          raise exception 'Badge flight milestones must be positive whole numbers';
+        end if;
+      end if;
+    end loop;
+    if exists(
+      select 1 from jsonb_array_elements(setting_value) as badges(value)
+      group by value->>'key' having count(*)>1
+    ) then raise exception 'Badge keys must be unique'; end if;
+  elsif setting_name='passenger_miles_shop' then
+    if jsonb_typeof(setting_value)<>'object' or jsonb_typeof(setting_value->'offers') is distinct from 'array' then
+      raise exception 'Miles Shop settings must contain an offers array';
+    end if;
+    select settings.setting_value into badge_catalog from public.system_settings settings where setting_key='passenger_miles_badges';
+    if jsonb_typeof(badge_catalog) is distinct from 'array' then raise exception 'Configure badges before Miles Shop offers'; end if;
+    for config_entry in select value from jsonb_array_elements(setting_value->'offers') as offers(value) loop
+      if jsonb_typeof(config_entry)<>'object'
+         or coalesce(config_entry->>'key','') !~ '^[a-z0-9_]+$'
+         or nullif(trim(config_entry->>'name'),'') is null
+         or jsonb_typeof(config_entry->'miles_cost') is distinct from 'number' then
+        raise exception 'Each Miles Shop offer needs a lowercase key, name, and numeric miles cost';
+      end if;
+      miles_cost := (config_entry->>'miles_cost')::numeric;
+      if miles_cost<1 or miles_cost>1000000000 or miles_cost<>trunc(miles_cost) then
+        raise exception 'Miles Shop prices must be whole numbers from 1 to 1,000,000,000';
+      end if;
+      if config_entry->>'reward_type' is distinct from 'badge' then raise exception 'BA Miles Shop rewards must be badges'; end if;
+      item_key := config_entry->>'badge_key';
+      if item_key is null or not exists(
+        select 1 from jsonb_array_elements(badge_catalog) as badges(value) where value->>'key'=item_key
+      ) then raise exception 'Miles Shop badge % is missing from the badge catalog',item_key; end if;
+    end loop;
+    if exists(
+      select 1 from jsonb_array_elements(setting_value->'offers') as offers(value)
+      group by value->>'key' having count(*)>1
+    ) then raise exception 'Miles Shop offer keys must be unique'; end if;
+  else
+    raise exception 'Unknown passenger miles setting';
+  end if;
+  perform set_config('app.reason',reason,true);
+  update public.system_settings
+    set setting_value=set_passenger_miles_setting.setting_value,updated_by=auth.uid(),updated_at=now()
+    where setting_key=setting_name;
+  if not found then raise exception 'Passenger miles setting not found'; end if;
+end;
+$$;
+
+create or replace function public.current_user_is_portal_owner()
+returns boolean language sql stable security definer set search_path=public
+as $$
+  select auth.uid() is not null and exists(
+    select 1 from public.users u
+    where u.id=auth.uid() and u.discord_user_id='962017050174324816'
+  );
+$$;
+
+create or replace function public.get_owner_preview_members()
+returns table(member_id uuid,display_name text,employee_access boolean)
+language plpgsql stable security definer set search_path=public
+as $$
+begin
+  if auth.uid() is null or not public.current_user_is_portal_owner() then
+    raise exception 'Portal owner access required';
+  end if;
+  return query
+    select u.id,coalesce(nullif(trim(u.roblox_username),''),nullif(trim(u.discord_display_name),''),'Member'),
+      exists(select 1 from public.user_roles ur join public.app_roles ar on ar.id=ur.role_id
+        where ur.user_id=u.id and ar.employee_role)
+    from public.users u
+    order by coalesce(nullif(trim(u.roblox_username),''),nullif(trim(u.discord_display_name),''),'Member');
+end;
+$$;
+
+create or replace function public.get_owner_member_preview(target_user uuid)
+returns jsonb language plpgsql stable security definer set search_path=public
+as $$
+declare member_view jsonb;
+begin
+  if auth.uid() is null or not public.current_user_is_portal_owner() then
+    raise exception 'Portal owner access required';
+  end if;
+  with target as (
+    select u.*,r.display_name as rank_name,
+      coalesce(u.custom_robux_rate,r.hourly_robux_rate,
+        (select (setting_value #>> '{}')::numeric from public.system_settings where setting_key='base_robux_rate'),50) as effective_robux_rate,
+      exists(select 1 from public.user_roles ur join public.app_roles ar on ar.id=ur.role_id
+        where ur.user_id=u.id and ar.employee_role) as employee_access,
+      exists(select 1 from public.user_roles ur join public.app_roles ar on ar.id=ur.role_id
+        where ur.user_id=u.id and ar.staff_tier>=1) as host_access
+    from public.users u left join public.ranks r on r.id=u.rank_id
+    where u.id=target_user
+  )
+  select jsonb_build_object(
+    'profile',jsonb_build_object(
+      'roblox_username',u.roblox_username,'discord_display_name',u.discord_display_name,'discord_avatar_url',u.discord_avatar_url,
+      'wallet_balance',u.wallet_balance,'rank_name',u.rank_name,'total_flight_minutes',u.total_flight_minutes,
+      'robux_owed',u.robux_owed,'total_robux_earned',u.total_robux_earned,'effective_robux_rate',u.effective_robux_rate,
+      'employee_access',u.employee_access
+    ),
+    'roles',coalesce((select jsonb_agg(jsonb_build_object('name',ar.display_name,'employee_role',ar.employee_role,
+      'staff_tier',ar.staff_tier) order by ar.staff_tier,ar.display_name)
+      from public.user_roles ur join public.app_roles ar on ar.id=ur.role_id where ur.user_id=u.id),'[]'::jsonb),
+    'membership',(select jsonb_build_object('tier',vm.membership_tier,'expires_at',vm.expires_at)
+      from public.vip_memberships vm where vm.user_id=u.id and vm.expires_at>now() order by vm.expires_at desc limit 1),
+    'miles',jsonb_build_object(
+      'balance',coalesce((select mb.balance from public.passenger_miles_balances mb where mb.user_id=u.id),0),
+      'badges',coalesce((select jsonb_agg(jsonb_build_object('key',pb.badge_key,'source',pb.source,'earned_at',pb.earned_at)
+        order by pb.earned_at) from public.passenger_badges pb where pb.user_id=u.id),'[]'::jsonb),
+      'badge_catalog',coalesce((select ss.setting_value from public.system_settings ss where ss.setting_key='passenger_miles_badges'),'[]'::jsonb)
+    ),
+    'inventory',jsonb_build_object(
+      'tickets',coalesce((select jsonb_agg(jsonb_build_object('name',ti.ticket_name,'kind',ti.ticket_kind,
+        'expires_at',ti.expires_at,'used_at',ti.used_at,'purchase_price',ti.purchase_price)
+        order by ti.purchased_at desc) from public.ticket_inventory ti where ti.user_id=u.id),'[]'::jsonb),
+      'class_unlocks',coalesce((select jsonb_agg(cu.class_name order by cu.class_name)
+        from public.class_unlocks cu where cu.user_id=u.id),'[]'::jsonb)
+    ),
+    'passes',coalesce((select jsonb_agg(jsonb_build_object('flight_number',f.flight_number,'origin',f.origin,
+      'destination',f.destination,'departure_at',f.departure_at,'flight_status',f.status,
+      'ticket_class',b.ticket_class,'seat_number',b.seat_number,'boarding_code',b.boarding_code,
+      'status',b.status,'priority_boarding',b.priority_boarding) order by b.booked_at desc)
+      from public.bookings b join public.flights f on f.id=b.flight_id where b.user_id=u.id),'[]'::jsonb),
+    'employee',jsonb_build_object(
+      'available',u.employee_access,'rank_name',u.rank_name,'total_flight_minutes',u.total_flight_minutes,
+      'robux_owed',u.robux_owed,'total_robux_earned',u.total_robux_earned,'effective_robux_rate',u.effective_robux_rate,
+      'licenses',coalesce((select jsonb_agg(al.aircraft order by al.aircraft)
+        from public.aircraft_licenses al where al.user_id=u.id),'[]'::jsonb),
+      'shifts',coalesce((select jsonb_agg(jsonb_build_object('flight_number',f.flight_number,
+        'clocked_in_at',cs.clocked_in_at,'clocked_out_at',cs.clocked_out_at,'minutes_worked',cs.minutes_worked,
+        'robux_earned',cs.robux_earned) order by cs.clocked_in_at desc)
+        from public.clock_sessions cs left join public.flights f on f.id=cs.flight_id
+        where cs.user_id=u.id),'[]'::jsonb),
+      'manifests',coalesce((
+        select jsonb_agg(jsonb_build_object('flight_number',f.flight_number,'status',f.status,
+          'passengers',coalesce((
+            select jsonb_agg(jsonb_build_object('passenger_name',
+              coalesce(nullif(trim(p.roblox_username),''),nullif(trim(p.discord_display_name),''),'Passenger'),
+              'ticket_class',b.ticket_class,'seat_number',b.seat_number,'boarding_code',b.boarding_code,
+              'priority_boarding',b.priority_boarding,'menu_orders',coalesce((
+                select jsonb_agg(jsonb_build_object('order_kind',o.order_kind,'order_number',o.order_number,
+                  'items',o.items,'total_price',o.total_price) order by o.created_at)
+                from public.flight_menu_orders o where o.booking_id=b.id
+              ),'[]'::jsonb)
+            ) order by b.seat_number)
+            from public.bookings b left join public.users p on p.id=b.user_id
+            where b.flight_id=f.id and b.status='Booked'
+          ),'[]'::jsonb)
+        ) order by f.departure_at)
+        from public.flights f
+        where f.status in ('Scheduled','Boarding','Departing','In Air')
+          and (u.host_access or exists(select 1 from public.flight_assignments fa
+            where fa.flight_id=f.id and fa.user_id=u.id))
+      ),'[]'::jsonb)
+    )
+  ) into member_view
+  from target u;
+  if member_view is null then raise exception 'Member not found'; end if;
+  return member_view;
+end;
+$$;
 
 create or replace function public.queue_role_sync()
 returns trigger language plpgsql security definer set search_path = public
@@ -945,6 +1309,85 @@ begin
   update public.bookings set status='Canceled',canceled_at=now() where id=booked.id;
   update public.users set wallet_balance=wallet_balance+refund where id=auth.uid();
   return refund;
+end;
+$$;
+
+create or replace function public.place_flight_menu_order(
+  target_booking uuid,selected_items jsonb,order_kind text
+)
+returns jsonb language plpgsql security definer set search_path=public
+as $$
+declare booked public.bookings%rowtype; flight_status text; menu jsonb; cabin_menu jsonb;
+  category record; choice text; amount_text text; item_count integer; duplicate_count integer;
+  meal_count integer; next_order integer; total_price bigint:=0; order_id uuid;
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  if order_kind is null or order_kind not in ('meal','complimentary_snack') then raise exception 'Invalid menu order type'; end if;
+  if jsonb_typeof(selected_items) is distinct from 'object' or selected_items='{}'::jsonb then
+    raise exception 'Choose at least one menu item';
+  end if;
+  select * into booked from public.bookings where id=target_booking and user_id=auth.uid() for update;
+  if not found or booked.status<>'Booked' then raise exception 'An active booking is required'; end if;
+  select status into flight_status from public.flights where id=booked.flight_id for update;
+  if flight_status is distinct from 'In Air' then raise exception 'Menu ordering is available only while the flight is In Air'; end if;
+  select setting_value into menu from public.system_settings where setting_key='inflight_menu';
+  cabin_menu:=menu->booked.ticket_class;
+  if cabin_menu is null then raise exception 'Menu is not configured for this cabin'; end if;
+  select count(*) into meal_count from public.flight_menu_orders
+    where booking_id=booked.id and order_kind='meal';
+  if order_kind='meal' and booked.ticket_class='Economy' and meal_count>=1 then
+    raise exception 'Economy passengers may place one meal order per flight';
+  end if;
+  if order_kind='meal' and booked.ticket_class='Premium Economy' and meal_count>=2 then
+    raise exception 'Premium Economy passengers may place two meal orders per flight';
+  end if;
+  if order_kind='meal' and booked.ticket_class='Premium Economy' and meal_count=1
+    and not exists(select 1 from public.flight_menu_orders where booking_id=booked.id and order_kind='complimentary_snack') then
+    raise exception 'Claim the complimentary snack between Premium Economy meal orders';
+  end if;
+  if order_kind='complimentary_snack' then
+    if booked.ticket_class<>'Premium Economy' or meal_count<>1
+      or exists(select 1 from public.flight_menu_orders where booking_id=booked.id and order_kind='complimentary_snack') then
+      raise exception 'The complimentary snack is available once between Premium Economy meal orders';
+    end if;
+    if jsonb_object_length(selected_items)<>1 or not (selected_items ? 'Snacks')
+      or jsonb_typeof(selected_items->'Snacks')<>'array'
+      or jsonb_array_length(selected_items->'Snacks')<>1 then
+      raise exception 'Choose exactly one complimentary snack';
+    end if;
+  end if;
+  for category in select key,value from jsonb_each(selected_items) loop
+    if not (cabin_menu ? category.key) then raise exception 'Invalid menu category'; end if;
+    if jsonb_typeof(category.value)<>'array' then raise exception 'Each menu category must contain a list'; end if;
+    item_count:=jsonb_array_length(category.value);
+    if item_count>(case when lower(category.key) in ('drinks','snacks') then 2 else 1 end) then
+      raise exception 'Choose no more than one item per category, except up to two drinks or snacks';
+    end if;
+    select count(*)::integer,count(distinct item)::integer into item_count,duplicate_count
+      from jsonb_array_elements_text(category.value) as choices(item);
+    if item_count<>duplicate_count then raise exception 'You cannot select the same menu item twice'; end if;
+    for choice in select jsonb_array_elements_text(category.value) loop
+      amount_text:=cabin_menu->category.key->>choice;
+      if amount_text is null then raise exception 'Menu item is unavailable for this cabin'; end if;
+      if booked.ticket_class='Business' and amount_text::numeric>100 then
+        raise exception 'Business menu items cannot exceed £100 each';
+      end if;
+      total_price:=total_price+amount_text::bigint;
+    end loop;
+  end loop;
+  if order_kind='complimentary_snack' then total_price:=0; next_order:=1;
+  else next_order:=meal_count+1; end if;
+  if total_price>0 then
+    perform set_config('app.reason','In-flight menu purchase for booking '||booked.id,true);
+    update public.users set wallet_balance=wallet_balance-total_price
+      where id=auth.uid() and wallet_balance>=total_price;
+    if not found then raise exception 'Insufficient wallet balance for this order'; end if;
+  end if;
+  insert into public.flight_menu_orders(booking_id,flight_id,user_id,order_kind,order_number,items,total_price)
+    values(booked.id,booked.flight_id,auth.uid(),order_kind,next_order,selected_items,total_price)
+    returning id into order_id;
+  return jsonb_build_object('id',order_id,'order_kind',order_kind,'order_number',next_order,
+    'total_price',total_price,'items',selected_items);
 end;
 $$;
 
@@ -1334,7 +1777,7 @@ $$;
 create or replace function public.create_flight(flight_data jsonb)
 returns uuid language plpgsql security definer set search_path = public
 as $$
-declare new_id uuid; reason text; classes jsonb; crew_data jsonb; departure timestamptz;
+declare new_id uuid; reason text; classes jsonb; crew_data jsonb; departure timestamptz; passenger_limit integer;
 begin
   if not public.current_user_has_tier(1) then raise exception 'Flight Host tier required'; end if;
   reason := coalesce(flight_data->>'reason','');
@@ -1346,6 +1789,8 @@ begin
   end if;
   departure := nullif(flight_data->>'departure_at','')::timestamptz;
   if departure is null then raise exception 'A departure date and time are required'; end if;
+  passenger_limit := coalesce((flight_data->>'passenger_capacity')::integer,15);
+  if passenger_limit not between 1 and 15 then raise exception 'Passenger capacity must be between 1 and 15'; end if;
   classes := flight_data->'class_availability';
   if jsonb_typeof(classes) is distinct from 'object'
     or not (classes ?& array['Economy','Premium Economy','Business','First Class']) then
@@ -1376,7 +1821,7 @@ begin
     flight_data->>'aircraft',flight_data->>'required_license',departure,coalesce(flight_data->>'flight_date',''),
     coalesce(flight_data->>'display_time',''),coalesce(flight_data->>'gate',''),
     coalesce(flight_data->>'boarding_begins',''),coalesce(flight_data->>'boarding_ends',''),
-    coalesce((flight_data->>'passenger_capacity')::integer,100),auth.uid(),classes,coalesce(flight_data->>'host_info',''))
+    passenger_limit,auth.uid(),classes,coalesce(flight_data->>'host_info',''))
   returning id into new_id;
   perform public.replace_flight_crew(new_id,crew_data,flight_data->>'required_license');
   return new_id;
@@ -1481,7 +1926,7 @@ $$;
 create or replace function public.set_system_setting(setting_name text, setting_value jsonb, reason text)
 returns void language plpgsql security definer set search_path = public
 as $$
-declare entry record; numeric_value numeric; config_key text; field_name text;
+declare entry record; category_entry record; menu_item record; numeric_value numeric; config_key text; field_name text;
 begin
   if not public.current_user_has_tier(4) then raise exception 'Full Admin tier required'; end if;
   if trim(coalesce(reason,''))='' then raise exception 'A reason is required'; end if;
@@ -1492,6 +1937,23 @@ begin
        or (setting_name in ('reapply_cooldown_days','ticket_expiry_days','charter_expiry_days') and numeric_value<>trunc(numeric_value)) then
       raise exception 'Setting value is outside its valid range';
     end if;
+  elsif setting_name='inflight_menu' then
+    if jsonb_typeof(setting_value)<>'object' then raise exception 'In-flight menu settings must be a JSON object'; end if;
+    foreach config_key in array array['Economy','Premium Economy','Business','First Class'] loop
+      if jsonb_typeof(setting_value->config_key) is distinct from 'object' then
+        raise exception 'Every cabin must have a menu';
+      end if;
+      for category_entry in select key,value from jsonb_each(setting_value->config_key) loop
+        if jsonb_typeof(category_entry.value)<>'object' then raise exception 'Each menu category must map item names to prices'; end if;
+        for menu_item in select key,value from jsonb_each(category_entry.value) loop
+          if jsonb_typeof(menu_item.value)<>'number' or (menu_item.value #>> '{}')::numeric<0
+            or (menu_item.value #>> '{}')::numeric<>trunc((menu_item.value #>> '{}')::numeric)
+            or (config_key='Business' and (menu_item.value #>> '{}')::numeric>100) then
+            raise exception 'Menu prices must be whole pounds; Business menu items may not exceed £100';
+          end if;
+        end loop;
+      end loop;
+    end loop;
   elsif setting_name='membership_tiers' then
     if jsonb_typeof(setting_value)<>'object' then raise exception 'Membership settings must be a JSON object'; end if;
     foreach config_key in array array['frequent_flyer','executive_club','vip_member_status'] loop
@@ -1734,6 +2196,36 @@ begin
   if not public.current_user_has_tier(1) then raise exception 'Staff role required'; end if;
   return query select u.id,u.roblox_username,u.discord_display_name,r.display_name
     from public.users u left join public.ranks r on r.id=u.rank_id;
+end;
+$$;
+
+create or replace function public.get_assigned_flight_manifest()
+returns table(flight_id uuid,flight_number text,flight_status text,booking_id uuid,passenger_name text,
+  ticket_class text,seat_number text,boarding_code text,priority_boarding boolean,menu_orders jsonb)
+language plpgsql stable security definer set search_path=public
+as $$
+begin
+  if auth.uid() is null or not (public.current_user_is_employee() or public.current_user_has_tier(1)) then
+    raise exception 'Accepted employee role required';
+  end if;
+  return query
+  select f.id,f.flight_number,f.status,b.id,
+    coalesce(nullif(trim(p.roblox_username),''),nullif(trim(p.discord_display_name),''),'Passenger'),
+    b.ticket_class,b.seat_number,b.boarding_code,b.priority_boarding,
+    coalesce(menu.orders,'[]'::jsonb)
+  from public.flights f
+  left join public.bookings b on b.flight_id=f.id and b.status='Booked'
+  left join public.users p on p.id=b.user_id
+  left join lateral (
+    select jsonb_agg(jsonb_build_object('order_kind',o.order_kind,'order_number',o.order_number,
+      'items',o.items,'total_price',o.total_price,'created_at',o.created_at) order by o.created_at) as orders
+    from public.flight_menu_orders o where o.booking_id=b.id
+  ) menu on true
+  where f.status in ('Scheduled','Boarding','Departing','In Air')
+    and (public.current_user_has_tier(1) or exists(
+      select 1 from public.flight_assignments fa where fa.flight_id=f.id and fa.user_id=auth.uid()
+    ))
+  order by f.departure_at,b.seat_number;
 end;
 $$;
 
@@ -2069,6 +2561,7 @@ alter table public.flight_wallet_rewards enable row level security;
 alter table public.ticket_inventory enable row level security;
 alter table public.class_unlocks enable row level security;
 alter table public.bookings enable row level security;
+alter table public.flight_menu_orders enable row level security;
 alter table public.clock_sessions enable row level security;
 alter table public.applications enable row level security;
 alter table public.role_sync_queue enable row level security;
@@ -2081,6 +2574,9 @@ alter table public.private_jet_requests enable row level security;
 alter table public.aircraft_licenses enable row level security;
 alter table public.bot_economy_cooldowns enable row level security;
 alter table public.vip_memberships enable row level security;
+alter table public.passenger_miles_balances enable row level security;
+alter table public.passenger_miles_ledger enable row level security;
+alter table public.passenger_badges enable row level security;
 
 create policy "Ranks are public" on public.ranks for select using (true);
 create policy "Role catalog is public" on public.app_roles for select using (true);
@@ -2098,9 +2594,16 @@ create policy "Flight Host crew assignments read" on public.flight_assignments f
 create policy "Flight hosts read wallet reward queue" on public.flight_wallet_rewards for select using (public.current_user_has_tier(1));
 create policy "Inventory self or staff read" on public.ticket_inventory for select using (user_id=auth.uid() or public.current_user_has_tier(3));
 create policy "VIP membership self or staff read" on public.vip_memberships for select using (user_id=auth.uid() or public.current_user_has_tier(3));
+create policy "Passenger miles balance self or staff read" on public.passenger_miles_balances for select using (user_id=auth.uid() or public.current_user_has_tier(3));
+create policy "Passenger miles ledger self or staff read" on public.passenger_miles_ledger for select using (user_id=auth.uid() or public.current_user_has_tier(3));
+create policy "Passenger badges self or staff read" on public.passenger_badges for select using (user_id=auth.uid() or public.current_user_has_tier(3));
 create policy "Class unlock self read" on public.class_unlocks for select using (user_id=auth.uid() or public.current_user_has_tier(3));
 create policy "Bookings public manifests and self" on public.bookings for select
   using (user_id=auth.uid() or public.current_user_is_employee() or public.current_user_has_tier(1));
+create policy "Flight menu orders self or assigned crew read" on public.flight_menu_orders for select
+  using (user_id=auth.uid() or public.current_user_has_tier(1) or exists(
+    select 1 from public.flight_assignments fa where fa.flight_id=flight_menu_orders.flight_id and fa.user_id=auth.uid()
+  ));
 create policy "Shifts self or staff read" on public.clock_sessions for select using (user_id=auth.uid() or public.current_user_has_tier(3));
 create policy "Applications self or HR read" on public.applications for select using (user_id=auth.uid() or public.current_user_has_tier(2));
 create policy "Audit log tier four read" on public.audit_logs for select using (public.current_user_has_tier(4));
@@ -2120,7 +2623,10 @@ grant usage, select on sequence public.flight_sync_queue_id_seq to service_role;
 grant select on public.ranks, public.app_roles, public.system_settings, public.flights to anon, authenticated;
 grant select on public.users, public.user_roles, public.ticket_inventory, public.class_unlocks, public.bookings,
   public.clock_sessions, public.applications, public.payout_receipts, public.private_jet_requests, public.aircraft_licenses,
-  public.vip_memberships, public.flight_assignments to authenticated;
+  public.vip_memberships, public.flight_assignments,public.flight_menu_orders,
+  public.passenger_miles_balances,public.passenger_miles_ledger,public.passenger_badges to authenticated;
+revoke insert,update,delete on public.flight_menu_orders from anon,authenticated;
+revoke insert,update,delete on public.passenger_miles_balances,public.passenger_miles_ledger,public.passenger_badges from anon,authenticated;
 revoke all on public.flight_wallet_rewards from anon, authenticated;
 grant select on public.flight_wallet_rewards to authenticated;
 grant select on public.audit_logs to authenticated;
@@ -2136,23 +2642,30 @@ grant execute on function public.bot_sync_discord_member(text,text[],text,text[]
   public.bot_purchase_store_item(text,text,text), public.bot_claim_vip_reward(text),
   public.bot_reconcile_expired_ticket_roles(), public.bot_reconcile_expired_vip_roles() to service_role;
 revoke execute on function public.submit_application(text,jsonb), public.book_flight(uuid,text),
+  public.place_flight_menu_order(uuid,jsonb,text),
   public.purchase_store_item(text,text), public.claim_vip_reward(), public.claim_executive_weekly_ticket(text),
   public.cancel_booking(uuid), public.refund_unused_ticket(uuid), public.cancel_my_jet_request(uuid),
   public.get_jet_request_queue(), public.cancel_jet_request(uuid,text), public.clock_in(uuid), public.clock_out(),
   public.review_application(uuid,text,text), public.cancel_flight(uuid,text),
   public.mark_paid(uuid,text), public.set_user_pay_rate(uuid,numeric,text),
   public.adjust_wallet_balance(uuid,bigint,text),
+  public.set_passenger_boarded(uuid,boolean), public.purchase_miles_shop_item(text),
   public.sync_discord_roles(), public.sync_user_roles(uuid), public.create_flight(jsonb),
   public.set_flight_status(uuid,text,text), public.set_flight_host_info(uuid,text,text), public.set_application_open(text,boolean,text),
-  public.set_system_setting(text,jsonb,text), public.manage_employee(uuid,text,text,text),
+  public.set_system_setting(text,jsonb,text), public.set_passenger_miles_setting(text,jsonb,text),
+  public.manage_employee(uuid,text,text,text),
   public.adjust_clock_session(uuid,timestamptz,timestamptz,text), public.claim_jet_request(uuid,text),
   public.request_private_jet(uuid), public.get_open_shift_review(), public.get_staff_directory(),public.get_my_effective_robux_rate(),
+  public.get_assigned_flight_manifest(),
+  public.current_user_is_portal_owner(), public.get_owner_preview_members(), public.get_owner_member_preview(uuid),
   public.get_licensed_pilots(text),public.get_flight_crew_candidates(text),public.set_flight_assignments(uuid,jsonb,text),
   public.search_audit_logs(text,integer,integer)
   from public, anon, authenticated;
 revoke all on function public.queue_flight_wallet_rewards() from public, anon, authenticated;
+revoke all on function public.award_passenger_miles_on_flight_end() from public, anon, authenticated;
 revoke execute on function public.approve_flight_wallet_rewards(uuid,text) from public, anon, authenticated;
 grant execute on function public.submit_application(text,jsonb), public.book_flight(uuid,text),
+  public.place_flight_menu_order(uuid,jsonb,text),
   public.purchase_store_item(text,text), public.claim_vip_reward(), public.claim_executive_weekly_ticket(text),
   public.cancel_booking(uuid), public.refund_unused_ticket(uuid), public.cancel_my_jet_request(uuid),
   public.get_jet_request_queue(), public.cancel_jet_request(uuid,text), public.clock_in(uuid), public.clock_out(),
@@ -2161,9 +2674,13 @@ grant execute on function public.submit_application(text,jsonb), public.book_fli
   public.adjust_wallet_balance(uuid,bigint,text),
   public.sync_discord_roles(), public.sync_user_roles(uuid), public.create_flight(jsonb),
   public.set_flight_status(uuid,text,text), public.set_flight_host_info(uuid,text,text), public.set_application_open(text,boolean,text),
-  public.set_system_setting(text,jsonb,text), public.manage_employee(uuid,text,text,text),
+  public.set_system_setting(text,jsonb,text), public.set_passenger_miles_setting(text,jsonb,text),
+  public.manage_employee(uuid,text,text,text),
   public.adjust_clock_session(uuid,timestamptz,timestamptz,text), public.claim_jet_request(uuid,text),
   public.request_private_jet(uuid), public.get_open_shift_review(), public.get_staff_directory(),public.get_my_effective_robux_rate(),
+  public.set_passenger_boarded(uuid,boolean), public.purchase_miles_shop_item(text),
+  public.current_user_is_portal_owner(), public.get_owner_preview_members(), public.get_owner_member_preview(uuid),
+  public.get_assigned_flight_manifest(),
   public.get_licensed_pilots(text),public.get_flight_crew_candidates(text),public.set_flight_assignments(uuid,jsonb,text),
   public.search_audit_logs(text,integer,integer)
   to authenticated;
