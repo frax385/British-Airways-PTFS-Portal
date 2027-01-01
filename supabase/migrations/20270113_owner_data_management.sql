@@ -398,7 +398,7 @@ begin
     for update;
   if not found then raise exception 'Password challenge is invalid, expired, or already used'; end if;
   update private.owner_delete_challenges set consumed_at=clock_timestamp()
-    where challenge_id=owner_delete_record.challenge_id;
+    where private.owner_delete_challenges.challenge_id=owner_delete_record.challenge_id;
 
   perform set_config('app.reason',clean_reason,true);
 

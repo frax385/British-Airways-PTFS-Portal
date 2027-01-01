@@ -36,6 +36,40 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+type DeletionRecord = {
+  record_type: string;
+  record_key: Record<string, unknown>;
+};
+
+type DeletionOutcome = DeletionRecord & {
+  deleted: boolean;
+  data?: unknown;
+  error?: string;
+};
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (isObject(value)) {
+    return `{${Object.keys(value).sort().map((key) =>
+      `${JSON.stringify(key)}:${canonicalJson(value[key])}`
+    ).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+function isExpectedDeletionError(message: string): boolean {
+  return message.includes("required") || message.includes("allowlisted") ||
+    message.includes("UUID") || message.includes("key must") ||
+    message.includes("challenge") || message.includes("cannot delete") ||
+    message.includes("cannot be deleted") || message.toLowerCase().includes("reassign");
+}
+
+function publicDeletionError(message: string): string {
+  return message.includes("not found") || isExpectedDeletionError(message)
+    ? message
+    : "The record could not be deleted because it is referenced by other data or the request is no longer valid.";
+}
+
 async function readBodyLimited(request: Request): Promise<string> {
   const maximumBytes = 16_384;
   const contentLength = Number(request.headers.get("Content-Length"));
@@ -110,18 +144,36 @@ Deno.serve(async (request: Request) => {
   }
 
   const password = body.password;
-  const recordType = body.record_type;
-  const recordKey = body.record_key;
   const reason = body.reason;
   if (typeof password !== "string" || password.length === 0 || password.length > 1024) {
     return respond(400, { error: "A valid confirmation password is required." });
   }
-  if (typeof recordType !== "string" || !allowedRecordTypes.has(recordType)) {
-    return respond(400, { error: "Record type is not allowlisted." });
-  }
-  if (!isObject(recordKey)) return respond(400, { error: "record_key must be a JSON object." });
   if (typeof reason !== "string" || !reason.trim() || reason.trim().length > 300) {
     return respond(400, { error: "A reason of 1-300 characters is required." });
+  }
+  const batchRequested = Object.prototype.hasOwnProperty.call(body, "records");
+  const rawRecords = batchRequested
+    ? body.records
+    : [{ record_type: body.record_type, record_key: body.record_key }];
+  if (!Array.isArray(rawRecords) || rawRecords.length === 0 || rawRecords.length > 50) {
+    return respond(400, { error: "Provide between 1 and 50 records." });
+  }
+  const records: DeletionRecord[] = [];
+  const seenRecords = new Set<string>();
+  for (const item of rawRecords) {
+    if (!isObject(item)) return respond(400, { error: "Each record must be a JSON object." });
+    const recordType = item.record_type;
+    const recordKey = item.record_key;
+    if (typeof recordType !== "string" || !allowedRecordTypes.has(recordType)) {
+      return respond(400, { error: "Record type is not allowlisted." });
+    }
+    if (!isObject(recordKey)) return respond(400, { error: "record_key must be a JSON object." });
+    const fingerprint = `${recordType}:${canonicalJson(recordKey)}`;
+    if (seenRecords.has(fingerprint)) {
+      return respond(400, { error: "The same record cannot be included more than once." });
+    }
+    seenRecords.add(fingerprint);
+    records.push({ record_type: recordType, record_key: recordKey });
   }
 
   const callerClient = createClient(supabaseUrl, anonKey, {
@@ -175,38 +227,51 @@ Deno.serve(async (request: Request) => {
   if (finishError) return respond(503, { error: "Unable to complete password verification." });
   if (!passwordValid) return respond(401, { error: "Confirmation password is incorrect." });
 
-  const { data: challengeId, error: challengeError } = await serviceClient.rpc(
-    "owner_delete_issue_challenge",
-    { p_owner_id: userData.user.id },
-  );
-  if (challengeError || typeof challengeId !== "string") {
-    return respond(503, { error: "Unable to issue a deletion challenge." });
-  }
-
-  const { data: result, error: deletionError } = await callerClient.rpc(
-    "owner_delete_record",
-    {
-      record_type: recordType,
-      record_key: recordKey,
-      reason: reason.trim(),
-      challenge_id: challengeId,
-    },
-  );
-  if (deletionError) {
-    const message = deletionError.message ?? "";
-    if (message.includes("not found")) return respond(404, { error: message });
-    if (
-      message.includes("required") || message.includes("allowlisted") ||
-      message.includes("UUID") || message.includes("key must") ||
-      message.includes("challenge") || message.includes("cannot delete") ||
-      message.includes("cannot be deleted") || message.toLowerCase().includes("reassign")
-    ) {
-      return respond(400, { error: message });
+  const outcomes: DeletionOutcome[] = [];
+  for (const record of records) {
+    const { data: challengeId, error: challengeError } = await serviceClient.rpc(
+      "owner_delete_issue_challenge",
+      { p_owner_id: userData.user.id },
+    );
+    if (challengeError || typeof challengeId !== "string") {
+      if (!batchRequested) {
+        return respond(503, { error: "Unable to issue a deletion challenge." });
+      }
+      outcomes.push({
+        ...record,
+        deleted: false,
+        error: "Unable to issue a deletion challenge for this record.",
+      });
+      continue;
     }
-    return respond(409, {
-      error: "The record could not be deleted because it is referenced by other data or the request is no longer valid.",
-    });
+
+    const { data, error: deletionError } = await callerClient.rpc(
+      "owner_delete_record",
+      {
+        record_type: record.record_type,
+        record_key: record.record_key,
+        reason: reason.trim(),
+        challenge_id: challengeId,
+      },
+    );
+    if (deletionError) {
+      const message = deletionError.message ?? "";
+      if (!batchRequested) {
+        if (message.includes("not found")) return respond(404, { error: message });
+        if (isExpectedDeletionError(message)) return respond(400, { error: message });
+        return respond(409, { error: publicDeletionError(message) });
+      }
+      outcomes.push({ ...record, deleted: false, error: publicDeletionError(message) });
+      continue;
+    }
+    outcomes.push({ ...record, deleted: true, data });
   }
 
-  return respond(200, { data: result });
+  if (!batchRequested) return respond(200, { data: outcomes[0].data });
+  const deletedCount = outcomes.filter((outcome) => outcome.deleted).length;
+  return respond(200, {
+    deleted_count: deletedCount,
+    failed_count: outcomes.length - deletedCount,
+    results: outcomes,
+  });
 });
