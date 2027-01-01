@@ -548,9 +548,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     const [users, ranks, licenses, shifts, openShifts, shiftReview] = await Promise.all([
       db.from("users").select("id,discord_display_name,roblox_username,rank_id,custom_robux_rate,robux_owed,total_robux_earned,ranks(rank_key,display_name,hourly_robux_rate)").order("discord_display_name"),
       db.from("ranks").select("id,rank_key,display_name").order("sort_order"),
-      db.from("aircraft_licenses").select("id,user_id,aircraft,users(discord_display_name,roblox_username)").order("aircraft"),
-      db.from("clock_sessions").select("id,user_id,flight_id,clocked_in_at,clocked_out_at,users(discord_display_name),flights(flight_number)").order("clocked_in_at",{ascending:false}).limit(50),
-      db.from("clock_sessions").select("id,user_id,flight_id,clocked_in_at,clocked_out_at,users(discord_display_name),flights(flight_number)").is("clocked_out_at",null).order("clocked_in_at"),
+      db.from("aircraft_licenses").select("id,user_id,aircraft,users!aircraft_licenses_user_id_fkey(discord_display_name,roblox_username)").order("aircraft"),
+      db.from("clock_sessions").select("id,user_id,flight_id,clocked_in_at,clocked_out_at,users!clock_sessions_user_id_fkey(discord_display_name),flights(flight_number)").order("clocked_in_at",{ascending:false}).limit(50),
+      db.from("clock_sessions").select("id,user_id,flight_id,clocked_in_at,clocked_out_at,users!clock_sessions_user_id_fkey(discord_display_name),flights(flight_number)").is("clocked_out_at",null).order("clocked_in_at"),
       db.rpc("get_open_shift_review")
     ]);
     const error = [users,ranks,licenses,shifts,openShifts,shiftReview].find(result=>result.error)?.error;
