@@ -237,7 +237,7 @@ def parse_departure(date_text, time_text):
 async def get_role_map():
     app_roles = await execute(
         supabase.table("app_roles")
-        .select("role_key,discord_role_id,employee_role,membership_role")
+        .select("role_key,display_name,discord_role_id,employee_role,membership_role")
         .or_("employee_role.eq.true,membership_role.eq.true")
     )
     managed_role_keys = {item["role_key"] for item in app_roles}
@@ -245,7 +245,7 @@ async def get_role_map():
     ranks, settings = await asyncio.gather(
         execute(
             supabase.table("ranks")
-            .select("id,rank_key,department_key,discord_role_id,sort_order")
+            .select("id,rank_key,display_name,department_key,discord_role_id,sort_order")
             .in_("department_key", sorted(employee_role_keys))
         ) if employee_role_keys else asyncio.sleep(0, result=[]),
         execute(
@@ -269,11 +269,17 @@ async def get_role_map():
         if value and key in managed_role_keys
     }
     for item in app_roles:
+        role_key = item["role_key"]
         if item.get("discord_role_id"):
-            role_ids[item["role_key"]] = str(item["discord_role_id"])
+            role_ids[role_key] = str(item["discord_role_id"])
+        elif role_key not in role_names:
+            role_names[role_key] = str(item["display_name"])
     for item in ranks:
+        role_key = f"rank:{item['rank_key']}"
         if item.get("discord_role_id"):
-            role_ids[f"rank:{item['rank_key']}"] = str(item["discord_role_id"])
+            role_ids[role_key] = str(item["discord_role_id"])
+        elif role_key not in role_names:
+            role_names[role_key] = str(item["display_name"])
     return role_ids, role_names, ranks, managed_role_keys, employee_role_keys
 
 
@@ -282,7 +288,7 @@ async def get_access_role_map():
     app_roles, settings = await asyncio.gather(
         execute(
             supabase.table("app_roles")
-            .select("role_key,discord_role_id")
+            .select("role_key,display_name,discord_role_id")
             .in_("role_key", sorted(access_keys))
         ),
         execute(
@@ -305,6 +311,8 @@ async def get_access_role_map():
     for item in app_roles:
         if item.get("discord_role_id"):
             role_ids[item["role_key"]] = str(item["discord_role_id"])
+        elif item["role_key"] not in role_names:
+            role_names[item["role_key"]] = str(item["display_name"])
     return role_ids, role_names
 
 
