@@ -237,6 +237,8 @@ p { margin: 0 0 12px; }
 .vip-product-card { border-color: #d7e5ef; box-shadow: inset 3px 0 var(--red), var(--shadow); }
 .vip-membership-meta { margin: 10px 0 0; font-size: .85rem; line-height: 1.7; }
 .product-price { margin: 8px 0 0; color: var(--ink); font-size: 1.28rem; font-weight: 800; }
+.membership-card { border-top: 3px solid var(--blue); }
+.original-price { margin-right: 5px; color: var(--muted); font-size: .9rem; font-weight: 500; text-decoration: line-through; }
 .wallet-amount { margin-left: 5px; color: var(--ink); font-size: 1.2rem; }
 .section-caption { margin-left: 8px; color: var(--muted); font-size: .78rem; font-weight: 500; letter-spacing: 0; }
 .stat { min-width: 0; padding: 16px 18px; border: 1px solid var(--line); border-radius: 12px; background: #fff; box-shadow: var(--shadow); }

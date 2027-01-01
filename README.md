@@ -10,12 +10,12 @@ Static GitHub Pages portal, Supabase PostgreSQL/Auth backend, and a small Discor
 - `supabase/schema.sql` — schema, RLS policies, triggers, RPCs, initial settings, and example ranks/roles.
 - `bot/` — Python Discord bot, Supabase-backed flight/role/economy sync, migration utility, and CasaOS deployment files.
 
-There is deliberately no in-flight menu page. The application page contains required role-specific questions and shared eligibility checkboxes; responses are saved as JSON through the `submit_application` RPC and are visible to HR in the review queue. Long-text answers require at least 301 non-whitespace characters, and the RPC independently validates that minimum, shared requirements, eligibility answers, activity rating, and role-specific game-minute minimums before saving. Designated disqualifying answers (including “No” to VC) are blocked in both the browser and the RPC.
+The requested read-only in-flight menu and meal ordering await approval of the proposed menu prices. The application page contains required role-specific questions and shared eligibility checkboxes; responses are saved as JSON through the `submit_application` RPC and are visible to HR in the review queue. Long-text answers require at least 301 non-whitespace characters, and the RPC independently validates that minimum, shared requirements, eligibility answers, activity rating, and role-specific game-minute minimums before saving. Designated disqualifying answers (including “No” to VC) are blocked in both the browser and the RPC.
 
 ## 1. Supabase setup
 
 1. Create a Supabase project and run `supabase/schema.sql` once in **SQL Editor**.
-   Existing projects should also run each new script in `supabase/migrations/` once. The wallet-adjustment feature requires `20261230_admin_adjust_wallet.sql`; post-flight rewards require `20261230_postflight_wallet_rewards.sql`; safe Discord role reconciliation requires `20261231_safe_discord_role_sync.sql`.
+   Existing projects should also run each new script in `supabase/migrations/` once. The wallet-adjustment feature requires `20261230_admin_adjust_wallet.sql`; post-flight rewards require `20261230_postflight_wallet_rewards.sql`; safe Discord role reconciliation requires `20261231_safe_discord_role_sync.sql`, followed by `20261231_employee_only_role_sync_and_audit_names.sql` and `20270101_tiered_memberships_and_refunds.sql`.
 2. In **Authentication → Providers → Discord**, enable Discord and enter the Discord OAuth application client ID and secret. In the Discord Developer Portal, add the Supabase callback URL:
 
    `https://<SUPABASE_PROJECT_REF>.supabase.co/auth/v1/callback`
@@ -31,9 +31,9 @@ There is deliberately no in-flight menu page. The application page contains requ
    update public.ranks set discord_role_id = 'DISCORD_ROLE_ID' where rank_key = 'trial_pilot';
    ```
 
-   Configure each role used by your team. The Admin settings editor exposes `discord_role_ids` and `discord_role_names`; role IDs take precedence, while exact names are used as a fallback and must resolve uniquely in the server. Keys include app-role keys and `rank:<rank_key>` for department ranks. The `Staff` role is an umbrella only and does not grant portal privileges; `Flight Host` grants Tier 1 and `FlyCoreX - Admin` grants Tier 4. Set channel IDs in `discord_channel_ids` as needed. `airport_worker` is a separate optional role mapping; existing `boarding_agent` employees can still be assigned as Airport Workers.
+   Configure employee role IDs and `rank:<rank_key>` IDs as needed. Role IDs take precedence over exact-name fallbacks. The bot only reconciles app roles marked `employee_role` and ranks in those employee departments; it never adds or removes staff-tier or community roles. `Flight Host` and `FlyCoreX - Admin` are read only for `/flight-host` permission checks. `Staff`, `Certified`, `Certified Pilot Trainer`, `Advertised Content Creator`, and other non-employee role mappings are removed by the employee-only migration and are not processed by the bot. Set channel IDs in `discord_channel_ids` as needed. `airport_worker` is an optional employee role; existing `boarding_agent` employees can still be assigned as Airport Workers.
 
-   For an existing CasaOS bot, stop the bot before applying the safe-role-sync migration. Update/rebuild the bot from this repository before restarting it. Set `hr` and `employee_manager` to the exact Discord role IDs or names used in your server; the migration supplies display-name fallbacks. The updated Discord-to-website sync only removes portal role records for roles that are explicitly mapped, and preserves rank data when its Discord rank role is not mapped.
+   For an existing CasaOS bot, stop it before applying the role-sync and membership migrations. Apply the safe-role-sync migration first, then the employee-only migration, then the tiered-membership migration. Update/rebuild the bot from this repository before restarting it. The bot only manages employee roles/ranks and configured membership roles; Flight Host and Full Admin roles are checked for permissions but never modified. The exact Executive Club and VIP role IDs/names still need to be supplied and configured. The updated audit log shows account names instead of raw UUIDs. The bot skips pending jobs for all other roles without changing those Discord roles.
 7. Bootstrap the first Tier 4 administrator in SQL Editor after that person signs in once:
 
    ```sql
@@ -63,7 +63,7 @@ where a.target_type = 'user_roles'
 order by a.occurred_at desc;
 ```
 
-After confirming which rows should be restored, insert those `role_key` values into `public.user_roles` with source `admin` (the insert queues Discord role additions). Do not restore roles that were intentionally removed. Restore portal role rows before restarting the bot; do not use profile role sync while the old bot or stale role data is active.
+After confirming which rows should be restored, insert only intended `role_key` values into `public.user_roles` with source `admin`. Employee-role inserts queue Discord additions. Staff and community roles are no longer bot-managed: restore their portal records if needed and have a Discord admin reassign those Discord roles manually. Do not restore roles that were intentionally removed. Restore portal role rows before restarting the bot; do not use profile role sync while the old bot or stale role data is active.
 
 For example, after checking the preview and editing the allowlist to contain only the roles you want back:
 
@@ -103,8 +103,8 @@ From the project root, run `python -m http.server 8765 --bind 127.0.0.1`, then o
    docker compose logs -f ba-ptfs-bot
    ```
 
-   Compose restarts the container unless stopped. The bot registers `/flight-host`, `/balance`, `/work`, `/daily`, `/vip-claim`, `/store`, `/buy`, `/pay`, and `/clear-flight-booked`. `/flight-host` requires `Flight Host` or `FlyCoreX - Admin`, keeps the free-text departmental roster workflow, accepts an optional plane-arrival time, upserts to Supabase, and creates or edits the mirrored embed. Website flight/status/booking changes are sent to Discord through `flight_sync_queue`.
-4. Discord role changes are reconciled to `user_roles` and `users.rank_id`; website role grants/revocations are processed from `role_sync_queue`. Configure every role ID before relying on synchronization. Economy pounds remain separate from payroll Robux.
+   Compose restarts the container unless stopped.    The bot registers `/flight-host`, `/balance`, `/work`, `/daily`, `/vip-claim`, `/store`, `/buy`, and `/pay`. `/flight-host` requires `Flight Host` or `FlyCoreX - Admin`, keeps the free-text departmental roster workflow, accepts an optional plane-arrival time, upserts to Supabase, and creates or edits the mirrored embed. Website flight/status/booking changes are sent to Discord through `flight_sync_queue`.
+4. Employee Discord role changes are reconciled to `user_roles` and `users.rank_id`; website employee-role grants/revocations are processed from `role_sync_queue`. The bot does not manage `Flight Booked`, staff-tier, VIP, certified, creator, or other community roles. Economy pounds remain separate from payroll Robux.
 
 ### FlyCoreX SQLite migration
 
@@ -121,15 +121,18 @@ The importer reads SQLite in read-only mode, is safe to rerun, stores source row
 
 ## Operations and important behavior
 
-- A new employee starts without an accepted employee role. Accepting one of the seven applications adds the corresponding role and queues Discord sync.
+- A new account starts with £1,000. A new employee starts without an accepted employee role. Accepting one of the seven applications adds the corresponding employee role and queues Discord sync.
 - Use Tier 4 settings to edit price/rate/cooldown/safety values. Changes to each setting require a reason and are recorded with old/new JSON values in the read-only audit log.
 - Full Admin can grant or deduct whole-pound wallet funds from the Staff Panel. Every adjustment requires a reason, appears in the audit log, and cannot reduce a member below £0. This wallet is separate from Robux payroll.
 - When a flight is marked Ended, the system queues one £5,000 wallet reward for each unique assigned crew member and booked passenger. A Flight Host or higher must approve the batch in the Flight Hosts tab; the approver cannot approve a batch containing their own reward. Canceled flights have pending rewards voided.
-- The Full Admin settings tab reports the last bot heartbeat, role/flight sync queue backlogs, and the most recent sync failure.
+- The Full Admin settings tab reports the last bot heartbeat, role/flight sync queue backlogs, and the most recent sync failure. The audit log resolves actor and target accounts to Roblox usernames (falling back to Discord display names).
+- The store has Frequent Flyer, Executive Club, and VIP Member Status memberships. Prices, duration, discounts, ticket expiry extensions, weekly-ticket cadence, and VIP payout settings are editable in the Tier 4 `membership_tiers` setting. Buying a higher tier charges its full price and replaces the current membership; downgrades and same-tier repurchases wait until expiry. Membership purchases and expiry changes are audited.
+- Membership discounts are applied by the database when charging, with the matching discounted amount shown in the website and Discord store. Executive Club members may claim one Economy or Premium Economy ticket every seven days if they have that class unlocked. VIP payouts are £1,000 every four hours up to £300,000 during the membership cycle. The bot checks for expirations hourly and queues role removal.
+- Host-canceled flights restore the full class ticket. A passenger may cancel before departure for 25% of the recorded ticket purchase price; unused class or charter tickets can also be returned for 25%. Host-canceled charter requests restore the full charter ticket, while passenger-canceled pending requests receive 25% of its purchase price.
 - Wallet funds (`wallet_balance`, £) are independent from payroll (`robux_owed`, `total_robux_earned`). Clock sessions calculate Robux from actual whole minutes and the custom user rate, then rank rate, then base rate.
-- The default class/ticket prices and ticket lifetimes are seeded in `system_settings`. Class tickets require their one-time class unlock. Charter tickets require `Private Jet Exclusive`. The website and `/store` Discord command offer the previous shop's class tickets, unlocks, six charters (including Luxury A350), and VIP Member Status. VIP costs £100,000, lasts 30 days, and lets holders claim £2,500 every two hours up to a £900,000 total cap using `/vip-claim`.
+- The default class/ticket prices and ticket lifetimes are seeded in `system_settings`. Class tickets require their one-time class unlock. Charter tickets require `Private Jet Exclusive`. The website and `/store` Discord command offer the class tickets, unlocks, six charters (including Luxury A350 at £50,000 with a 14-day base expiry), and all three memberships. VIP costs £100,000, lasts 30 days, and lets holders claim £1,000 every four hours up to a £300,000 membership-cycle cap using `/vip-claim`.
 - Flight Hosts can assign named employees to Pilots, ATC, Ground Operations, Cabin Crew, Escort Pilots, Coast Guard, and Airport Workers using phone-friendly checkboxes. A flight requires at least one pilot with the matching aircraft license; every other department is optional, and assignments can be edited later. Airport Workers can use the separate `airport_worker` role or existing `boarding_agent` employees. Flight schedules include route code, plane arrival, date/time, gate, boarding window, cabin availability, and public host information. The saved roster is mirrored into the website flight card and Discord embed.
-- Booking only offers the cabins configured for that flight, allocates a unique seat, consumes one valid class ticket, and saves the boarding code and seat to the passenger's profile. The `Flight Booked` Discord role is reconciled while a member has a booking on an active flight and removed once all booked flights are over or canceled.
+- Booking only offers the cabins configured for that flight, allocates a unique seat, consumes one valid class ticket, and saves the boarding code and seat to the passenger's profile. Booking does not add or remove a Discord role.
 - The application has a seven-day default denial cooldown. HR can independently open/close each of the seven applications.
 - Flight cancellation restores a used ticket and starts a fresh standard-ticket expiry window. Marking a flight `Ended` clocks out its open shifts and accrues payroll.
 - Robux payouts are tracked as receipts; this portal does not perform Roblox purchases or real-money payments.

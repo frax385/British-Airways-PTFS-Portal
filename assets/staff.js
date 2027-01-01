@@ -43,7 +43,12 @@ document.addEventListener("DOMContentLoaded", async () => {
           <article class="card table-wrap"><h2>Scheduled flights</h2><table><thead><tr><th>Flight</th><th>Route / aircraft</th><th>Departure</th><th>Status</th><th>Passengers</th><th>Actions</th></tr></thead><tbody>
           <tr><td><strong>BA204</strong></td><td>EGLL → KJFK<br><small>Boeing 787-9</small></td><td class="tabular-nums">30 Dec 2026, 18:30</td><td><span class="status-pill status-boarding">Boarding</span></td><td><button class="button" disabled>Manifest · 142</button></td><td><button class="button" disabled>Edit crew</button> <button class="button" disabled>Update</button></td></tr>
           <tr><td><strong>BA118</strong></td><td>EGLL → OMDB<br><small>Airbus A380</small></td><td class="tabular-nums">30 Dec 2026, 20:15</td><td><span class="status-pill status-scheduled">Scheduled</span></td><td><button class="button" disabled>Manifest · 86</button></td><td><button class="button" disabled>Edit crew</button> <button class="button" disabled>Update</button></td></tr>
+          <tr><td><strong>BA072</strong></td><td>EGLL → GLA<br><small>Airbus A320</small></td><td class="tabular-nums">30 Dec 2026, 16:00</td><td><span class="status-pill status-ended">Ended</span></td><td><button class="button" disabled>Manifest · 87</button></td><td><button class="button" disabled>Edit crew</button> <button class="button" disabled>Update</button></td></tr>
           </tbody></table></article>
+          <article class="card stack"><div><p class="eyebrow">Approval queue · sample</p><h2>Post-flight £5,000 rewards</h2><p><strong>BA072 · EGLL → GLA</strong> · 3 eligible members · £15,000 total</p></div>
+          <ul><li>Alex Morgan · assigned crew · £5,000</li><li>Jordan Lee · crew and booked passenger, counted once · £5,000</li><li>Riley Chen · booked passenger · £5,000</li></ul>
+          <p class="muted">In the live portal, a Flight Host or higher reviews the list, enters a reason and approves. A recipient cannot approve their own reward batch.</p>
+          <button class="button primary" disabled>Approve reward batch · demo only</button></article>
           <article class="card"><p class="eyebrow">Charter requests</p><h2>Private jet requests</h2><div class="shift-review-row"><span><strong>Diamond DA50</strong><small>Jordan Lee · 30 Dec 2026</small></span><button class="button" disabled>Claim</button></div></article>`;
       } else if (tab === "applications") {
         const demoAnswers = {
@@ -78,6 +83,11 @@ document.addEventListener("DOMContentLoaded", async () => {
           <div class="detail-cell"><span class="detail-label">Bot status</span><span class="status-pill status-open">Online</span></div><div class="detail-cell"><span class="detail-label">Last heartbeat</span><span class="detail-value">Just now</span></div>
           <div class="detail-cell"><span class="detail-label">Role sync waiting / failed</span><span class="detail-value">0 / 0</span></div><div class="detail-cell"><span class="detail-label">Flight sync waiting / failed</span><span class="detail-value">0 / 0</span></div>
           <div class="detail-cell"><span class="detail-label">Last successful sync</span><span class="detail-value">30 Dec 2026, 19:28</span></div></div></article>
+          <article class="card stack"><div><p class="eyebrow">Wallet controls</p><h2>Manual £ wallet adjustment</h2>
+          <p class="muted">Positive amounts grant pounds; negative amounts deduct them. The balance cannot go below £0. A reason is required and the adjustment is audited.</p></div>
+          <div class="form-grid"><div class="field"><label>Member</label><select disabled><option>Jordan Lee · £1,250</option></select></div>
+          <div class="field"><label>Amount in whole pounds</label><input value="500" disabled></div><div class="field"><label>Reason</label><input value="Demo preview only" disabled></div></div>
+          <button class="button primary" disabled>Apply adjustment · demo only</button></article>
           <div class="settings-grid">
           <article class="card setting-group"><div><p class="eyebrow">System variables</p><h2>Payroll & rank rates</h2></div><div class="field setting-field"><label>base_robux_rate<small>Default hourly payroll rate</small></label><textarea disabled>50</textarea></div><div class="field setting-field"><label>rank_rates<small>Hourly rates by rank</small></label><textarea disabled>{"Pilot": 60, "Senior Pilot": 75}</textarea></div></article>
           <article class="card setting-group"><div><p class="eyebrow">System variables</p><h2>Applications & employee safety</h2></div><div class="field setting-field"><label>reapply_cooldown_days<small>Cooldown after denial</small></label><textarea disabled>7</textarea></div><div class="field setting-field"><label>shift_safety_cap_hours<small>Flag open shifts for review</small></label><textarea disabled>3</textarea></div></article>
@@ -164,7 +174,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const flightClasses = ["Economy", "Premium Economy", "Business", "First Class"];
     const [flightResult, jetResult, directoryResult, rewardsResult] = await Promise.all([
       db.from("flights").select("id,flight_number,route_code,origin,destination,aircraft,aircraft_arrival_time,required_license,departure_at,flight_date,display_time,gate,boarding_begins,boarding_ends,status,passenger_capacity,class_availability").order("departure_at", { ascending: false }).limit(50),
-      db.from("private_jet_requests").select("id,user_id,jet_name,requested_at").eq("status","Pending").order("requested_at"),
+      db.rpc("get_jet_request_queue"),
       db.rpc("get_staff_directory"),
       db.from("flight_wallet_rewards").select("id,flight_id,user_id,recipient_name,amount,flights(flight_number,origin,destination)").eq("status","pending").order("created_at")
     ]);
@@ -233,7 +243,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       }).join("") || '<tr><td colspan="6"><div class="empty-state">No flights have been scheduled.</div></td></tr>'}
       </tbody></table></div>
       <article class="card stack"><div><p class="eyebrow">Approval queue</p><h2>Post-flight £5,000 rewards</h2><p class="muted">Review eligible crew and booked passengers. Rewards are paid only after approval.</p></div>${rewardMarkup}</article>
-      <article class="card"><h2>Private jet charter requests</h2>${jetResult.data.map(item=>`<p>${escapeHtml(item.jet_name)} · ${escapeHtml(directory[item.user_id]?.roblox_username||directory[item.user_id]?.discord_display_name||"Customer")} <button class="button" data-claim-jet="${item.id}">Claim</button></p>`).join("")||"No requests."}</article>`;
+      <article class="card"><h2>Private jet charter requests</h2>${jetResult.data.map(item=>`<p>${item.priority?'<span class="status-pill status-review">VIP priority</span> ':''}${escapeHtml(item.jet_name)} · ${escapeHtml(item.display_name)} · ${new Date(item.requested_at).toLocaleString()} <button class="button" data-claim-jet="${item.request_id}">Claim</button> <button class="button" data-cancel-jet="${item.request_id}">Cancel · refund charter</button></p>`).join("")||"No requests."}</article>`;
     async function refreshCrew(prefix, requiredLicense, selectedAssignments) {
       const { data: candidates, error: candidateError } = await db.rpc("get_flight_crew_candidates", { required_aircraft: requiredLicense || "" });
       if (candidateError) return fail(candidateError);
@@ -346,18 +356,25 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
     output.querySelectorAll("[data-manifest]").forEach(button => button.onclick = async () => {
       const [{ data, error: manifestError }, { data: directory, error: directoryError }] = await Promise.all([
-        db.from("bookings").select("user_id,ticket_class,seat_number,boarding_code,status").eq("flight_id", button.dataset.manifest),
+        db.from("bookings").select("user_id,ticket_class,seat_number,boarding_code,status,priority_boarding").eq("flight_id", button.dataset.manifest),
         db.rpc("get_staff_directory")
       ]);
       if (manifestError || directoryError) return fail(manifestError || directoryError);
       const people = Object.fromEntries(directory.map(person => [person.user_id,person]));
-      alert(data.map(row => `${row.seat_number} · ${people[row.user_id]?.roblox_username || people[row.user_id]?.discord_display_name || "Passenger"} · ${row.ticket_class} · ${row.boarding_code} · ${row.status}`).join("\n") || "No passengers.");
+      const sorted = [...data].sort((a,b) => Number(b.priority_boarding)-Number(a.priority_boarding));
+      alert(sorted.map(row => `${row.priority_boarding ? "★ PRIORITY · " : ""}${row.seat_number} · ${people[row.user_id]?.roblox_username || people[row.user_id]?.discord_display_name || "Passenger"} · ${row.ticket_class} · ${row.boarding_code} · ${row.status}`).join("\n") || "No passengers.");
     });
     output.querySelectorAll("[data-claim-jet]").forEach(button=>button.onclick=async()=>{
       const reason=prompt("Claim note:");
       if(!reason)return;
       const {error:e}=await db.rpc("claim_jet_request",{request_id:button.dataset.claimJet,reason});
       if(e)return fail(e);success("Charter claimed.");renderFlights();
+    });
+    output.querySelectorAll("[data-cancel-jet]").forEach(button=>button.onclick=async()=>{
+      const reason=prompt("Reason for canceling and fully refunding this charter request:");
+      if(!reason)return;
+      const {error:e}=await db.rpc("cancel_jet_request",{request_id:button.dataset.cancelJet,reason});
+      if(e)return fail(e);success("Charter ticket restored to the member.");renderFlights();
     });
   }
   async function renderApplications() {
@@ -459,7 +476,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const groups = [
       { title: "Payroll & rank rates", matches: key => key === "base_robux_rate" || key === "rank_rates" },
       { title: "Applications & employee safety", matches: key => key.startsWith("application_open_") || key === "reapply_cooldown_days" || key === "shift_safety_cap_hours" },
-      { title: "Store prices, expiry & VIP", matches: key => ["class_unlock_prices","ticket_prices","ticket_expiry_days","charter_tickets","charter_expiry_days","vip_membership"].includes(key) },
+      { title: "Store prices, expiry & memberships", matches: key => ["class_unlock_prices","ticket_prices","ticket_expiry_days","charter_tickets","charter_expiry_days","membership_tiers"].includes(key) },
       { title: "Discord role mapping & channels", matches: key => ["discord_role_ids","discord_role_names","discord_channel_ids"].includes(key) }
     ];
     const settingsMarkup = groups.map(group => {
@@ -536,6 +553,17 @@ document.addEventListener("DOMContentLoaded", async () => {
     };
     let auditOffset=0;
     let auditLoading=false;
+    const formatAuditValue=value=>{
+      if(value==null)return "—";
+      const redactIds=item=>{
+        if(Array.isArray(item))return item.map(redactIds);
+        if(item&&typeof item==="object")return Object.fromEntries(Object.entries(item)
+          .filter(([key])=>key!=="id"&&!key.endsWith("_id"))
+          .map(([key,child])=>[key,redactIds(child)]));
+        return item;
+      };
+      return JSON.stringify(redactIds(value));
+    };
     async function loadAudit(reset) {
       if(auditLoading)return;
       auditLoading=true;
@@ -545,7 +573,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       if(auditError){auditLoading=false;return fail(auditError);}
       if(reset)rows.innerHTML="";
       if(reset&&!data.length)rows.innerHTML='<tr><td colspan="6"><div class="empty-state">No matching audit records.</div></td></tr>';
-      if(data.length)rows.insertAdjacentHTML("beforeend",data.map(row=>`<tr><td class="tabular-nums">${new Date(row.occurred_at).toLocaleString()}</td><td>${escapeHtml(row.actor_user_id||"System")}</td><td>${escapeHtml(row.target_type)} ${escapeHtml(row.target_id||"")}</td><td>${escapeHtml(row.field_changed)}</td><td><span class="audit-old">${escapeHtml(JSON.stringify(row.old_value))}</span><span class="audit-arrow">→</span><span class="audit-new">${escapeHtml(JSON.stringify(row.new_value))}</span></td><td>${escapeHtml(row.reason_note)}</td></tr>`).join(""));
+      if(data.length)rows.insertAdjacentHTML("beforeend",data.map(row=>`<tr><td class="tabular-nums">${new Date(row.occurred_at).toLocaleString()}</td><td>${escapeHtml(row.actor_name||"Unknown user")}</td><td>${escapeHtml(row.target_name||row.target_type)}</td><td>${escapeHtml(row.field_changed)}</td><td><span class="audit-old">${escapeHtml(formatAuditValue(row.old_value))}</span><span class="audit-arrow">→</span><span class="audit-new">${escapeHtml(formatAuditValue(row.new_value))}</span></td><td>${escapeHtml(row.reason_note)}</td></tr>`).join(""));
       auditOffset+=data.length;
       qs("#audit-more").hidden=data.length<100;
       auditLoading=false;

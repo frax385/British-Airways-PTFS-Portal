@@ -21,6 +21,7 @@ create table public.app_roles (
   discord_role_id text,
   staff_tier smallint not null default 0 check (staff_tier between 0 and 4),
   employee_role boolean not null default false,
+  membership_role boolean not null default false,
   created_at timestamptz not null default now()
 );
 
@@ -179,6 +180,7 @@ create table public.ticket_inventory (
   user_id uuid not null references public.users(id) on delete cascade,
   ticket_kind text not null check (ticket_kind in ('class','charter')),
   ticket_name text not null,
+  purchase_price bigint check (purchase_price is null or purchase_price >= 0),
   expires_at timestamptz,
   purchased_at timestamptz not null default now(),
   used_at timestamptz,
@@ -219,6 +221,7 @@ create table public.bookings (
   ticket_class text not null,
   seat_number text not null,
   boarding_code text not null unique default upper(substr(encode(gen_random_bytes(6),'hex'),1,8)),
+  priority_boarding boolean not null default false,
   status text not null default 'Booked' check (status in ('Booked','Canceled','Refunded','Flown')),
   booked_at timestamptz not null default now(),
   canceled_at timestamptz,
@@ -343,10 +346,13 @@ create index role_sync_queue_pending_idx on public.role_sync_queue(id) where sta
 create table public.vip_memberships (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references public.users(id) on delete cascade,
+  membership_tier text not null default 'vip_member_status'
+    check (membership_tier in ('frequent_flyer','executive_club','vip_member_status')),
   purchased_at timestamptz not null default now(),
   expires_at timestamptz not null,
   last_claim_at timestamptz,
   total_earned bigint not null default 0 check (total_earned >= 0),
+  last_weekly_ticket_at timestamptz,
   expiry_role_sync_queued_at timestamptz
 );
 create index vip_memberships_user_expiry_idx on public.vip_memberships(user_id, expires_at desc);
@@ -356,11 +362,12 @@ returns trigger language plpgsql security definer set search_path = public
 as $$
 begin
   insert into public.role_sync_queue(user_id,role_key,action)
-  values (new.user_id,'vip','sync');
+  values (new.user_id,case new.membership_tier
+    when 'executive_club' then 'executive_club' else 'vip' end,'sync');
   return new;
 end;
 $$;
-create trigger vip_memberships_queue_role_sync after insert or update of expires_at
+create trigger vip_memberships_queue_role_sync after insert or update of expires_at,membership_tier
 on public.vip_memberships for each row execute function public.enqueue_vip_role_sync();
 
 create table public.payout_receipts (
@@ -454,6 +461,10 @@ insert into public.app_roles (role_key, display_name, staff_tier, employee_role)
   ('hr','HR / Applications',2,false),('employee_manager','Employee Management',3,false),
   ('full_admin','Full Admin',4,false)
 on conflict (role_key) do nothing;
+insert into public.app_roles (role_key,display_name,staff_tier,employee_role,membership_role) values
+  ('executive_club','Executive Club',0,false,true)
+on conflict (role_key) do update set membership_role=true;
+update public.app_roles set membership_role=true where role_key='vip';
 insert into public.system_settings (setting_key, setting_value, description) values
   ('base_robux_rate','50'::jsonb,'Fallback hourly Robux rate'),
   ('rank_rates','{"trial_pilot":50,"junior_pilot":60,"pilot":75,"senior_pilot":90,"lead_pilot":110,"trial_air_traffic_control":50,"junior_air_traffic_control":60,"air_traffic_control":75,"senior_air_traffic_control":90,"lead_air_traffic_control":110,"trial_ground_operator":50,"junior_ground_operator":60,"ground_operator":75,"senior_ground_operator":90,"lead_ground_operator":110,"trial_flight_attendant":50,"junior_flight_attendant":60,"flight_attendant":75,"senior_flight_attendant":90,"lead_flight_attendant":110,"trial_escort_pilot":50,"junior_escort_pilot":60,"lead_escort_pilot":110}'::jsonb,'Department rank hourly Robux rates'),
@@ -464,9 +475,10 @@ insert into public.system_settings (setting_key, setting_value, description) val
   ('ticket_expiry_days','7'::jsonb,'Expiry for standard tickets'),
   ('charter_tickets','{"Diamond DA50":5000,"Cessna 402":10000,"Cirrus Vision SF50":15000,"Bombardier Learjet":35000,"Luxury B787":40000,"Luxury A350":50000}'::jsonb,'Private jet charter ticket prices'),
   ('charter_expiry_days','14'::jsonb,'Expiry for charter tickets'),
-  ('vip_membership','{"price":100000,"duration_days":30,"reward_amount":2500,"reward_interval_hours":2,"reward_cap":900000}'::jsonb,'VIP membership price, duration, claim interval, and lifetime reward cap'),
+  ('membership_tiers','{"frequent_flyer":{"price":5000,"duration_days":30,"ticket_discount_percent":15,"charter_discount_percent":0,"class_ticket_expiry_days":10,"charter_ticket_expiry_days":14,"work_daily_bonus_percent":20,"weekly_free_ticket_cooldown_days":7,"reward_amount":0,"reward_interval_hours":0,"reward_cap":0},"executive_club":{"price":25000,"duration_days":30,"ticket_discount_percent":25,"charter_discount_percent":10,"class_ticket_expiry_days":7,"charter_ticket_expiry_days":14,"work_daily_bonus_percent":0,"weekly_free_ticket_cooldown_days":7,"reward_amount":0,"reward_interval_hours":0,"reward_cap":0},"vip_member_status":{"price":100000,"duration_days":30,"ticket_discount_percent":35,"charter_discount_percent":20,"class_ticket_expiry_days":7,"charter_ticket_expiry_days":21,"work_daily_bonus_percent":0,"weekly_free_ticket_cooldown_days":0,"reward_amount":1000,"reward_interval_hours":4,"reward_cap":300000}}'::jsonb,'Prices, duration, discounts, expiry extensions, payout and weekly ticket limits for memberships'),
+  ('vip_membership','{"price":100000,"duration_days":30,"reward_amount":1000,"reward_interval_hours":4,"reward_cap":300000}'::jsonb,'Legacy VIP compatibility settings; edit membership_tiers for current behavior'),
   ('discord_role_ids','{}'::jsonb,'Map role keys to Discord role IDs'),
-  ('discord_role_names','{"staff":"Staff","employee":"Employee","employee_portal_registered":"Employee Portal - Registered","flight_booked":"Flight Booked","flight_host":"Flight Host","full_admin":"Employee Portal - Admin","pilot":"Pilot","atc":"Air Traffic Control","ground_operations":"Ground Operator","flight_attendant":"Flight Attendant","escort_pilot":"Trial Escort Pilot","coast_guard":"Coast Guard","boarding_agent":"Boarding Agent","vip":"VIP","trusted":"Trusted","certified":"Certified","certified_pilot_trainer":"Certified Pilot Trainer","advertised_content_creator":"Advertised Content Creator","rank:trial_pilot":"Trial Pilot","rank:junior_pilot":"Junior Pilot","rank:pilot":"Pilot","rank:senior_pilot":"Senior Pilot","rank:lead_pilot":"Lead Pilot","rank:trial_air_traffic_control":"Trial Air Traffic Control","rank:junior_air_traffic_control":"Junior Air Traffic Control","rank:air_traffic_control":"Air Traffic Control","rank:senior_air_traffic_control":"Senior Air Traffic Control","rank:lead_air_traffic_control":"Lead Air Traffic Control","rank:trial_ground_operator":"Trial Ground Operator","rank:junior_ground_operator":"Junior Ground Operator","rank:ground_operator":"Ground Operator","rank:senior_ground_operator":"Senior Ground Operator","rank:lead_ground_operator":"Lead Ground Operator","rank:trial_flight_attendant":"Trial Flight Attendant","rank:junior_flight_attendant":"Junior Flight Attendant","rank:flight_attendant":"Flight Attendant","rank:senior_flight_attendant":"Senior Flight Attendant","rank:lead_flight_attendant":"Lead Flight Attendant","rank:trial_escort_pilot":"Trial Escort Pilot","rank:junior_escort_pilot":"Junior Escort Pilot","rank:lead_escort_pilot":"Lead Escort Pilot","class:Economy":"Economy Class","class:Premium Economy":"Premium Economy Class","class:Business":"Business Class","class:First Class":"First Class","class:Private Jet Exclusive":"Private Jet Exclusive Class","ticket:Economy":"Economy Class - Ticket","ticket:Premium Economy":"Premium Economy Class - Ticket","ticket:Business":"Business Class - Ticket","ticket:First Class":"First Class - Ticket","charter:Diamond DA50":"Private jet booked - Diamond DA50","charter:Cessna 402":"Private jet booked - Cessna 402","charter:Cirrus Vision SF50":"Private jet booked - Cirrus Vision SF50","charter:Bombardier Learjet":"Private jet booked - Bombardier Learjet","charter:Luxury B787":"Private jet booked - Luxury B787","charter:Luxury A350":"Private jet booked - Luxury A350"}'::jsonb,'Fallback exact Discord role names; configured IDs take precedence'),
+  ('discord_role_names','{"employee":"Employee","flight_host":"Flight Host","full_admin":"FlyCoreX - Admin","pilot":"Pilot","atc":"Air Traffic Control","ground_operations":"Ground Operator","flight_attendant":"Flight Attendant","escort_pilot":"Trial Escort Pilot","coast_guard":"Coast Guard","boarding_agent":"Boarding Agent","airport_worker":"Airport Worker","rank:trial_pilot":"Trial Pilot","rank:junior_pilot":"Junior Pilot","rank:pilot":"Pilot","rank:senior_pilot":"Senior Pilot","rank:lead_pilot":"Lead Pilot","rank:trial_air_traffic_control":"Trial Air Traffic Control","rank:junior_air_traffic_control":"Junior Air Traffic Control","rank:air_traffic_control":"Air Traffic Control","rank:senior_air_traffic_control":"Senior Air Traffic Control","rank:lead_air_traffic_control":"Lead Air Traffic Control","rank:trial_ground_operator":"Trial Ground Operator","rank:junior_ground_operator":"Junior Ground Operator","rank:ground_operator":"Ground Operator","rank:senior_ground_operator":"Senior Ground Operator","rank:lead_ground_operator":"Lead Ground Operator","rank:trial_flight_attendant":"Trial Flight Attendant","rank:junior_flight_attendant":"Junior Flight Attendant","rank:flight_attendant":"Flight Attendant","rank:senior_flight_attendant":"Senior Flight Attendant","rank:lead_flight_attendant":"Lead Flight Attendant","rank:trial_escort_pilot":"Trial Escort Pilot","rank:junior_escort_pilot":"Junior Escort Pilot","rank:lead_escort_pilot":"Lead Escort Pilot"}'::jsonb,'Employee Discord roles only; Flight Host and Full Admin are read only for command permissions'),
   ('discord_channel_ids','{}'::jsonb,'Map channel purposes to Discord channel IDs'),
   ('application_open_Pilot','true'::jsonb,'Pilot application availability'),
   ('application_open_Air Traffic Control (ATC)','true'::jsonb,'ATC application availability'),
@@ -552,6 +564,7 @@ end;
 $$;
 create trigger audit_users after insert or update or delete on public.users for each row execute function public.write_audit_row();
 create trigger audit_roles after insert or update or delete on public.user_roles for each row execute function public.write_audit_row();
+create trigger audit_memberships after insert or update or delete on public.vip_memberships for each row execute function public.write_audit_row();
 create trigger audit_flights after insert or update or delete on public.flights for each row execute function public.write_audit_row();
 create trigger audit_flight_assignments after insert or update or delete on public.flight_assignments for each row execute function public.write_audit_row();
 create trigger audit_flight_wallet_rewards after insert or update or delete on public.flight_wallet_rewards for each row execute function public.write_audit_row();
@@ -598,18 +611,22 @@ for each row execute function public.queue_flight_wallet_rewards();
 create or replace function public.queue_role_sync()
 returns trigger language plpgsql security definer set search_path = public
 as $$
-declare role_name text;
+declare role_name text; employee_role boolean;
 begin
   if coalesce(current_setting('app.role_sync_source', true), '') = 'discord_bot' then
     if tg_op = 'DELETE' then return old; end if;
     return new;
   end if;
   if tg_op = 'INSERT' then
-    select role_key into role_name from public.app_roles where id = new.role_id;
+    select ar.role_key,ar.employee_role into role_name,employee_role
+      from public.app_roles ar where ar.id = new.role_id;
+    if not coalesce(employee_role,false) then return new; end if;
     insert into public.role_sync_queue(user_id,role_key,action) values (new.user_id,role_name,'add');
     return new;
   elsif tg_op = 'DELETE' then
-    select role_key into role_name from public.app_roles where id = old.role_id;
+    select ar.role_key,ar.employee_role into role_name,employee_role
+      from public.app_roles ar where ar.id = old.role_id;
+    if not coalesce(employee_role,false) then return old; end if;
     insert into public.role_sync_queue(user_id,role_key,action) values (old.user_id,role_name,'remove');
     return old;
   end if;
@@ -630,10 +647,16 @@ begin
   if tg_op = 'UPDATE' and old.rank_id is distinct from new.rank_id then
     select rank_key into old_key from public.ranks where id=old.rank_id;
     select rank_key into new_key from public.ranks where id=new.rank_id;
-    if old_key is not null then
+    if old_key is not null and exists (
+      select 1 from public.ranks r join public.app_roles ar on ar.role_key=r.department_key
+      where r.rank_key=old_key and ar.employee_role
+    ) then
       insert into public.role_sync_queue(user_id,role_key,action) values(new.id,'rank:'||old_key,'remove');
     end if;
-    if new_key is not null then
+    if new_key is not null and exists (
+      select 1 from public.ranks r join public.app_roles ar on ar.role_key=r.department_key
+      where r.rank_key=new_key and ar.employee_role
+    ) then
       insert into public.role_sync_queue(user_id,role_key,action) values(new.id,'rank:'||new_key,'add');
     end if;
   end if;
@@ -647,12 +670,13 @@ create or replace function public.ensure_user_profile()
 returns trigger language plpgsql security definer set search_path = public
 as $$
 begin
-  insert into public.users (id, discord_user_id, discord_display_name, discord_avatar_url)
+  insert into public.users (id, discord_user_id, discord_display_name, discord_avatar_url,wallet_balance)
   values (
     new.id,
     new.raw_user_meta_data->>'provider_id',
     coalesce(new.raw_user_meta_data->>'full_name', new.raw_user_meta_data->>'name'),
-    new.raw_user_meta_data->>'avatar_url'
+    new.raw_user_meta_data->>'avatar_url',
+    1000
   ) on conflict (id) do update set
     discord_user_id = coalesce(excluded.discord_user_id, public.users.discord_user_id),
     discord_display_name = coalesce(excluded.discord_display_name, public.users.discord_display_name),
@@ -837,6 +861,7 @@ create or replace function public.book_flight(target_flight uuid, requested_clas
 returns public.bookings language plpgsql security definer set search_path = public
 as $$
 declare f public.flights%rowtype; t public.ticket_inventory%rowtype; result public.bookings%rowtype; assigned_seat text;
+  has_priority boolean;
 begin
   if auth.uid() is null then raise exception 'Sign in required'; end if;
   select * into f from public.flights where id=target_flight for update;
@@ -858,12 +883,16 @@ begin
   order by seats.seat_index
   limit 1;
   if assigned_seat is null then raise exception 'No seats remain on this flight'; end if;
+  select exists(
+    select 1 from public.vip_memberships where user_id=auth.uid()
+      and membership_tier='executive_club' and expires_at>now()
+  ) into has_priority;
   select * into t from public.ticket_inventory
     where user_id=auth.uid() and ticket_kind='class' and ticket_name=requested_class and used_at is null and (expires_at is null or expires_at > now())
     order by expires_at nulls first, purchased_at for update limit 1;
   if not found then raise exception 'No valid ticket for this class'; end if;
-  insert into public.bookings(flight_id,user_id,ticket_id,ticket_class,seat_number)
-    values(f.id,auth.uid(),t.id,requested_class,assigned_seat) returning * into result;
+  insert into public.bookings(flight_id,user_id,ticket_id,ticket_class,seat_number,priority_boarding)
+    values(f.id,auth.uid(),t.id,requested_class,assigned_seat,has_priority) returning * into result;
   update public.ticket_inventory set used_at=now(),booking_id=result.id where id=t.id;
   return result;
 end;
@@ -890,50 +919,143 @@ begin
 end;
 $$;
 
-create or replace function public.purchase_store_item(item_name text, item_kind text)
-returns void language plpgsql security definer set search_path = public
+create or replace function public.cancel_booking(target_booking uuid)
+returns bigint language plpgsql security definer set search_path = public
 as $$
-declare price bigint; expiry_days integer; membership_days integer; settings_key text; amount_text text; vip_settings jsonb;
+declare booked public.bookings%rowtype; flight_status text; purchase_price bigint; refund bigint; base_price bigint;
 begin
   if auth.uid() is null then raise exception 'Sign in required'; end if;
-  if item_kind='vip' then
-    perform 1 from public.users where id=auth.uid() for update;
-    select setting_value into vip_settings from public.system_settings where setting_key='vip_membership';
-    if vip_settings is null then raise exception 'VIP membership is not configured'; end if;
-    if exists(select 1 from public.vip_memberships where user_id=auth.uid() and expires_at>now()) then
-      raise exception 'You already have an active VIP membership';
+  select * into booked from public.bookings
+    where id=target_booking and user_id=auth.uid() for update;
+  if not found or booked.status<>'Booked' then raise exception 'Active booking not found'; end if;
+  select status into flight_status from public.flights where id=booked.flight_id for update;
+  if flight_status not in ('Scheduled','Boarding') then
+    raise exception 'Bookings can only be canceled before departure';
+  end if;
+  if booked.ticket_id is not null then
+    select ti.purchase_price into purchase_price from public.ticket_inventory ti where ti.id=booked.ticket_id;
+  end if;
+  if purchase_price is null then
+    select (setting_value->>booked.ticket_class)::bigint into base_price
+      from public.system_settings where setting_key='ticket_prices';
+    purchase_price := coalesce(base_price,0);
+  end if;
+  refund := round(purchase_price*0.25)::bigint;
+  perform set_config('app.reason','Passenger canceled booking; 25% ticket-price refund',true);
+  update public.bookings set status='Canceled',canceled_at=now() where id=booked.id;
+  update public.users set wallet_balance=wallet_balance+refund where id=auth.uid();
+  return refund;
+end;
+$$;
+
+create or replace function public.refund_unused_ticket(target_ticket uuid)
+returns bigint language plpgsql security definer set search_path = public
+as $$
+declare ticket public.ticket_inventory%rowtype; base_price bigint; refund bigint; price_setting text;
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  select * into ticket from public.ticket_inventory
+    where id=target_ticket and user_id=auth.uid() and used_at is null for update;
+  if not found then raise exception 'Unused ticket not found'; end if;
+  base_price := ticket.purchase_price;
+  if base_price is null then
+    price_setting := case when ticket.ticket_kind='class' then 'ticket_prices' else 'charter_tickets' end;
+    select (setting_value->>ticket.ticket_name)::bigint into base_price
+      from public.system_settings where setting_key=price_setting;
+  end if;
+  refund := round(coalesce(base_price,0)*0.25)::bigint;
+  perform set_config('app.reason','Unused ticket returned; 25% purchase-price refund',true);
+  delete from public.ticket_inventory where id=ticket.id;
+  update public.users set wallet_balance=wallet_balance+refund where id=auth.uid();
+  return refund;
+end;
+$$;
+
+create or replace function public.purchase_store_item_for_user(target_user uuid,item_name text,item_kind text)
+returns bigint language plpgsql security definer set search_path = public
+as $$
+declare price bigint; expiry_days integer; settings_key text; amount_text text; tiers jsonb;
+  active_tier text; tier_config jsonb; discount numeric := 0; active_membership public.vip_memberships%rowtype;
+begin
+  perform 1 from public.users where id=target_user for update;
+  if not found then raise exception 'User not found'; end if;
+  select setting_value into tiers from public.system_settings where setting_key='membership_tiers';
+  if item_kind in ('membership','vip') then
+    item_name := case item_name
+      when 'VIP Member Status' then 'vip_member_status'
+      when 'VIP' then 'vip_member_status'
+      else item_name end;
+    if item_name not in ('frequent_flyer','executive_club','vip_member_status') then
+      raise exception 'Unknown membership tier';
     end if;
-    price := (vip_settings->>'price')::bigint;
-    membership_days := (vip_settings->>'duration_days')::integer;
-    update public.users set wallet_balance=wallet_balance-price where id=auth.uid() and wallet_balance>=price;
+    select * into active_membership from public.vip_memberships
+      where user_id=target_user and expires_at>now() order by expires_at desc limit 1 for update;
+    if found then
+      if array_position(array['frequent_flyer','executive_club','vip_member_status'],item_name)
+        <= array_position(array['frequent_flyer','executive_club','vip_member_status'],active_membership.membership_tier) then
+        raise exception 'Only a higher membership tier can replace your active membership';
+      end if;
+      perform set_config('app.reason','Membership upgraded to '||item_name,true);
+      update public.vip_memberships set expires_at=now() where id=active_membership.id;
+    end if;
+    tier_config := tiers->item_name;
+    if tier_config is null then raise exception 'Membership tier is not configured'; end if;
+    price := (tier_config->>'price')::bigint;
+    update public.users set wallet_balance=wallet_balance-price where id=target_user and wallet_balance>=price;
     if not found then raise exception 'Insufficient balance'; end if;
-    insert into public.vip_memberships(user_id,expires_at)
-      values(auth.uid(),now()+make_interval(days=>membership_days));
+    perform set_config('app.reason','Purchased membership: '||item_name,true);
+    insert into public.vip_memberships(user_id,membership_tier,expires_at)
+      values(target_user,item_name,now()+make_interval(days=>(tier_config->>'duration_days')::integer));
+    return price;
   elsif item_kind='unlock' then
     select (setting_value->>item_name)::bigint into price from public.system_settings where setting_key='class_unlock_prices';
     if price is null then raise exception 'Unknown unlock'; end if;
-    if exists(select 1 from public.class_unlocks where user_id=auth.uid() and class_name=item_name) then raise exception 'Already unlocked'; end if;
-    update public.users set wallet_balance=wallet_balance-price where id=auth.uid() and wallet_balance>=price;
+    if exists(select 1 from public.class_unlocks where user_id=target_user and class_name=item_name) then raise exception 'Already unlocked'; end if;
+    update public.users set wallet_balance=wallet_balance-price where id=target_user and wallet_balance>=price;
     if not found then raise exception 'Insufficient balance'; end if;
-    insert into public.class_unlocks(user_id,class_name) values(auth.uid(),item_name);
+    insert into public.class_unlocks(user_id,class_name) values(target_user,item_name);
   elsif item_kind in ('ticket','charter') then
-    if item_kind='ticket' and not exists(select 1 from public.class_unlocks where user_id=auth.uid() and class_name=item_name) then
+    if item_kind='ticket' and not exists(select 1 from public.class_unlocks where user_id=target_user and class_name=item_name) then
       raise exception 'Unlock this class before buying tickets';
     end if;
-    if item_kind='charter' and not exists(select 1 from public.class_unlocks where user_id=auth.uid() and class_name='Private Jet Exclusive') then
+    if item_kind='charter' and not exists(select 1 from public.class_unlocks where user_id=target_user and class_name='Private Jet Exclusive') then
       raise exception 'Unlock Private Jet Exclusive before buying a charter ticket';
     end if;
+    select membership_tier into active_tier from public.vip_memberships
+      where user_id=target_user and expires_at>now() order by expires_at desc limit 1;
+    tier_config := tiers->active_tier;
     settings_key := case when item_kind='ticket' then 'ticket_prices' else 'charter_tickets' end;
     select setting_value->>item_name into amount_text from public.system_settings where setting_key=settings_key;
     if amount_text is null or amount_text='null' then raise exception 'Unknown or unavailable ticket'; end if;
     price := amount_text::bigint;
-    update public.users set wallet_balance=wallet_balance-price where id=auth.uid() and wallet_balance>=price;
+    if active_tier is not null then
+      discount := case when item_kind='ticket' then
+        coalesce((tier_config->>'ticket_discount_percent')::numeric,0)
+        else coalesce((tier_config->>'charter_discount_percent')::numeric,0) end;
+      price := round(price*(100-discount)/100)::bigint;
+    end if;
+    update public.users set wallet_balance=wallet_balance-price where id=target_user and wallet_balance>=price;
     if not found then raise exception 'Insufficient balance'; end if;
     select (setting_value #>> '{}')::integer into expiry_days from public.system_settings
       where setting_key=case when item_kind='ticket' then 'ticket_expiry_days' else 'charter_expiry_days' end;
-    insert into public.ticket_inventory(user_id,ticket_kind,ticket_name,expires_at)
-      values(auth.uid(),case when item_kind='ticket' then 'class' else 'charter' end,item_name,now()+make_interval(days=>coalesce(expiry_days,7)));
+    if active_tier is not null then
+      expiry_days := (tier_config->>case when item_kind='ticket' then 'class_ticket_expiry_days' else 'charter_ticket_expiry_days' end)::integer;
+    end if;
+    perform set_config('app.reason','Purchased '||item_kind||' ticket: '||item_name,true);
+    insert into public.ticket_inventory(user_id,ticket_kind,ticket_name,purchase_price,expires_at)
+      values(target_user,case when item_kind='ticket' then 'class' else 'charter' end,item_name,price,
+        now()+make_interval(days=>coalesce(expiry_days,case when item_kind='ticket' then 7 else 14 end)));
   else raise exception 'Invalid store item'; end if;
+  return price;
+end;
+$$;
+
+create or replace function public.purchase_store_item(item_name text, item_kind text)
+returns void language plpgsql security definer set search_path = public
+as $$
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  perform public.purchase_store_item_for_user(auth.uid(),item_name,item_kind);
 end;
 $$;
 
@@ -1024,10 +1146,16 @@ begin
   select u.id,keys.role_key,'sync','admin'
   from public.users u
   cross join (
-    select role_key from public.app_roles
-    union select 'rank:'||rank_key from public.ranks
+    select role_key from public.app_roles where employee_role or membership_role
+    union select 'rank:'||r.rank_key from public.ranks r
+      join public.app_roles ar on ar.role_key=r.department_key where ar.employee_role
     union select jsonb_object_keys(setting_value) from public.system_settings where setting_key in ('discord_role_ids','discord_role_names')
-  ) keys;
+  ) keys
+  where keys.role_key in (
+    select role_key from public.app_roles where employee_role or membership_role
+    union select 'rank:'||r.rank_key from public.ranks r
+      join public.app_roles ar on ar.role_key=r.department_key where ar.employee_role
+  );
 end;
 $$;
 
@@ -1041,10 +1169,16 @@ begin
   insert into public.role_sync_queue(user_id,role_key,action,source)
   select target_user,keys.role_key,'sync','admin'
   from (
-    select role_key from public.app_roles
-    union select 'rank:'||rank_key from public.ranks
+    select role_key from public.app_roles where employee_role or membership_role
+    union select 'rank:'||r.rank_key from public.ranks r
+      join public.app_roles ar on ar.role_key=r.department_key where ar.employee_role
     union select jsonb_object_keys(setting_value) from public.system_settings where setting_key in ('discord_role_ids','discord_role_names')
-  ) keys;
+  ) keys
+  where keys.role_key in (
+    select role_key from public.app_roles where employee_role or membership_role
+    union select 'rank:'||r.rank_key from public.ranks r
+      join public.app_roles ar on ar.role_key=r.department_key where ar.employee_role
+  );
 end;
 $$;
 
@@ -1347,7 +1481,7 @@ $$;
 create or replace function public.set_system_setting(setting_name text, setting_value jsonb, reason text)
 returns void language plpgsql security definer set search_path = public
 as $$
-declare entry record; numeric_value numeric; config_key text;
+declare entry record; numeric_value numeric; config_key text; field_name text;
 begin
   if not public.current_user_has_tier(4) then raise exception 'Full Admin tier required'; end if;
   if trim(coalesce(reason,''))='' then raise exception 'A reason is required'; end if;
@@ -1357,6 +1491,45 @@ begin
     if numeric_value<0 or (setting_name in ('ticket_expiry_days','charter_expiry_days','shift_safety_cap_hours') and numeric_value=0)
        or (setting_name in ('reapply_cooldown_days','ticket_expiry_days','charter_expiry_days') and numeric_value<>trunc(numeric_value)) then
       raise exception 'Setting value is outside its valid range';
+    end if;
+  elsif setting_name='membership_tiers' then
+    if jsonb_typeof(setting_value)<>'object' then raise exception 'Membership settings must be a JSON object'; end if;
+    foreach config_key in array array['frequent_flyer','executive_club','vip_member_status'] loop
+      if jsonb_typeof(setting_value->config_key)<>'object' then raise exception 'All three membership tiers must be configured'; end if;
+      foreach field_name in array array[
+        'price','duration_days','ticket_discount_percent','charter_discount_percent',
+        'class_ticket_expiry_days','charter_ticket_expiry_days','work_daily_bonus_percent',
+        'weekly_free_ticket_cooldown_days','reward_amount','reward_interval_hours','reward_cap'
+      ] loop
+        if jsonb_typeof(setting_value->config_key->field_name) is distinct from 'number' then
+          raise exception 'Missing numeric membership setting % for %',field_name,config_key;
+        end if;
+      end loop;
+      if (setting_value->config_key->>'price')::numeric<=0
+        or (setting_value->config_key->>'duration_days')::numeric<=0
+        or (setting_value->config_key->>'duration_days')::numeric<>trunc((setting_value->config_key->>'duration_days')::numeric)
+        or (setting_value->config_key->>'price')::numeric<>trunc((setting_value->config_key->>'price')::numeric)
+        or (setting_value->config_key->>'ticket_discount_percent')::numeric not between 0 and 100
+        or (setting_value->config_key->>'charter_discount_percent')::numeric not between 0 and 100
+        or (setting_value->config_key->>'class_ticket_expiry_days')::numeric<=0
+        or (setting_value->config_key->>'class_ticket_expiry_days')::numeric<>trunc((setting_value->config_key->>'class_ticket_expiry_days')::numeric)
+        or (setting_value->config_key->>'charter_ticket_expiry_days')::numeric<=0
+        or (setting_value->config_key->>'charter_ticket_expiry_days')::numeric<>trunc((setting_value->config_key->>'charter_ticket_expiry_days')::numeric)
+        or (setting_value->config_key->>'work_daily_bonus_percent')::numeric not between 0 and 100
+        or (setting_value->config_key->>'weekly_free_ticket_cooldown_days')::numeric<0
+        or (setting_value->config_key->>'weekly_free_ticket_cooldown_days')::numeric<>trunc((setting_value->config_key->>'weekly_free_ticket_cooldown_days')::numeric)
+        or (setting_value->config_key->>'reward_amount')::numeric<0
+        or (setting_value->config_key->>'reward_amount')::numeric<>trunc((setting_value->config_key->>'reward_amount')::numeric)
+        or (setting_value->config_key->>'reward_interval_hours')::numeric<0
+        or (setting_value->config_key->>'reward_interval_hours')::numeric<>trunc((setting_value->config_key->>'reward_interval_hours')::numeric)
+        or (setting_value->config_key->>'reward_cap')::numeric<0 then
+        raise exception 'Membership prices, durations, discounts, and limits are outside their valid ranges';
+      end if;
+    end loop;
+    if (setting_value->'vip_member_status'->>'reward_amount')::numeric>0 and
+       ((setting_value->'vip_member_status'->>'reward_interval_hours')::numeric<=0 or
+        (setting_value->'vip_member_status'->>'reward_cap')::numeric<(setting_value->'vip_member_status'->>'reward_amount')::numeric) then
+      raise exception 'VIP payout interval and cap must accommodate at least one reward';
     end if;
   elsif setting_name in ('rank_rates','class_unlock_prices','ticket_prices','charter_tickets','vip_membership') then
     if jsonb_typeof(setting_value)<>'object' then raise exception 'Price and rank settings must be JSON objects'; end if;
@@ -1465,6 +1638,60 @@ begin
 end;
 $$;
 
+create or replace function public.get_jet_request_queue()
+returns table(request_id uuid,user_id uuid,display_name text,jet_name text,requested_at timestamptz,priority boolean)
+language plpgsql stable security definer set search_path=public
+as $$
+begin
+  if not public.current_user_has_tier(1) then raise exception 'Flight Host tier required'; end if;
+  return query select p.id,p.user_id,
+    coalesce(nullif(trim(u.roblox_username),''),nullif(trim(u.discord_display_name),''),'Member'),
+    p.jet_name,p.requested_at,
+    exists(select 1 from public.vip_memberships m where m.user_id=p.user_id
+      and m.membership_tier='vip_member_status' and m.expires_at>now())
+  from public.private_jet_requests p join public.users u on u.id=p.user_id
+  where p.status='Pending'
+  order by exists(select 1 from public.vip_memberships m where m.user_id=p.user_id
+    and m.membership_tier='vip_member_status' and m.expires_at>now()) desc,p.requested_at;
+end;
+$$;
+
+create or replace function public.cancel_jet_request(request_id uuid,reason text)
+returns void language plpgsql security definer set search_path=public
+as $$
+declare request public.private_jet_requests%rowtype;
+begin
+  if not public.current_user_has_tier(1) then raise exception 'Flight Host tier required'; end if;
+  if coalesce(trim(reason),'')='' then raise exception 'A cancellation reason is required'; end if;
+  select * into request from public.private_jet_requests where id=request_id for update;
+  if not found or request.status not in ('Pending','Claimed') then raise exception 'Charter request cannot be canceled'; end if;
+  if request.ticket_id is null then raise exception 'The charter ticket is no longer available for refund'; end if;
+  perform set_config('app.reason',reason,true);
+  update public.ticket_inventory set used_at=null,booking_id=null where id=request.ticket_id;
+  if not found then raise exception 'The charter ticket is no longer available for refund'; end if;
+  update public.private_jet_requests set status='Canceled' where id=request.id;
+end;
+$$;
+
+create or replace function public.cancel_my_jet_request(request_id uuid)
+returns bigint language plpgsql security definer set search_path=public
+as $$
+declare request public.private_jet_requests%rowtype; ticket public.ticket_inventory%rowtype; refund bigint;
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  select * into request from public.private_jet_requests
+    where id=request_id and user_id=auth.uid() and status='Pending' for update;
+  if not found then raise exception 'Pending charter request not found'; end if;
+  select * into ticket from public.ticket_inventory where id=request.ticket_id for update;
+  if not found then raise exception 'The charter ticket is no longer available'; end if;
+  refund:=round(coalesce(ticket.purchase_price,0)*0.25)::bigint;
+  perform set_config('app.reason','Passenger canceled charter request; 25% ticket-price refund',true);
+  update public.private_jet_requests set status='Canceled' where id=request.id;
+  update public.users set wallet_balance=wallet_balance+refund where id=auth.uid();
+  return refund;
+end;
+$$;
+
 create or replace function public.request_private_jet(ticket_id uuid)
 returns uuid language plpgsql security definer set search_path = public
 as $$
@@ -1511,17 +1738,39 @@ end;
 $$;
 
 create or replace function public.search_audit_logs(search_text text, page_limit integer, page_offset integer)
-returns table(log_id bigint,actor_user_id uuid,occurred_at timestamptz,target_type text,target_id text,
-  field_changed text,old_value jsonb,new_value jsonb,reason_note text)
+returns table(log_id bigint,actor_user_id uuid,actor_name text,occurred_at timestamptz,
+  target_type text,target_id text,target_name text,field_changed text,old_value jsonb,new_value jsonb,reason_note text)
 language plpgsql stable security definer set search_path = public
 as $$
 begin
   if not public.current_user_has_tier(4) then raise exception 'Full Admin tier required'; end if;
-  return query select l.id,l.actor_user_id,l.occurred_at,l.target_type,l.target_id,
+  return query select l.id,l.actor_user_id,
+    coalesce(nullif(trim(actor.roblox_username),''),nullif(trim(actor.discord_display_name),''),
+      case when l.actor_user_id is null then 'System' else 'Unknown user' end),
+    l.occurred_at,l.target_type,l.target_id,
+    case
+      when l.target_type in ('users','user_roles','applications','vip_memberships') then
+        coalesce(nullif(trim(target_user.roblox_username),''),nullif(trim(target_user.discord_display_name),''),
+          case when l.target_type='applications' then 'Application applicant' else 'Unknown user' end)
+      when l.target_type='flights' then coalesce(f.flight_number,'Flight')
+      else l.target_type
+    end,
     l.field_changed,l.old_value,l.new_value,l.reason_note
     from public.audit_logs l
-    where coalesce(search_text,'')='' or concat_ws(' ',l.actor_user_id::text,l.target_type,l.target_id,
-      l.field_changed,l.old_value::text,l.new_value::text,l.reason_note) ilike '%'||search_text||'%'
+    left join public.users actor on actor.id=l.actor_user_id
+    left join public.applications app on l.target_type='applications' and app.id::text=l.target_id
+    left join public.vip_memberships membership on l.target_type='vip_memberships' and membership.id::text=l.target_id
+    left join public.users target_user on target_user.id::text=case
+      when l.target_type in ('users','user_roles') then l.target_id
+      when l.target_type='applications' then coalesce(app.user_id::text,l.old_value->>'user_id',l.new_value->>'user_id')
+      when l.target_type='vip_memberships' then coalesce(membership.user_id::text,l.old_value->>'user_id',l.new_value->>'user_id')
+      else null
+    end
+    left join public.flights f on l.target_type='flights' and f.id::text=l.target_id
+    where coalesce(search_text,'')='' or concat_ws(' ',l.actor_user_id::text,
+      actor.roblox_username,actor.discord_display_name,target_user.roblox_username,target_user.discord_display_name,
+      l.target_type,l.target_id,l.field_changed,l.old_value::text,l.new_value::text,l.reason_note)
+      ilike '%'||search_text||'%'
     order by l.occurred_at desc,l.id desc
     limit least(greatest(page_limit,1),200) offset greatest(page_offset,0);
 end;
@@ -1580,6 +1829,18 @@ begin
     raise exception 'Role sync keys are required';
   end if;
   if exists (
+    select 1 from unnest(managed_role_keys) requested(role_key)
+    where not (
+      exists (select 1 from public.app_roles ar where ar.role_key=requested.role_key and (ar.employee_role or ar.membership_role))
+      or exists (
+        select 1 from public.ranks r join public.app_roles ar on ar.role_key=r.department_key
+        where ('rank:'||r.rank_key)=requested.role_key and ar.employee_role
+      )
+    )
+  ) then
+    raise exception 'Only employee roles and employee ranks may be managed by Discord sync';
+  end if;
+  if exists (
     select 1 from unnest(role_keys) requested(role_key)
     where not (requested.role_key = any(managed_role_keys))
   ) then
@@ -1589,18 +1850,24 @@ begin
   if target is null then
     raise exception 'Discord user is not linked to a portal account';
   end if;
+  if rank_name is not null and not exists (
+    select 1 from public.ranks r join public.app_roles ar on ar.role_key=r.department_key
+    where r.rank_key=rank_name and ar.employee_role
+  ) then
+    raise exception 'Only employee ranks may be synchronized from Discord';
+  end if;
   perform set_config('app.role_sync_source','discord_bot',true);
   delete from public.user_roles where user_id=target
     and role_id in (
-      select id from public.app_roles where role_key=any(managed_role_keys)
+      select id from public.app_roles where role_key=any(managed_role_keys) and (employee_role or membership_role)
     )
     and not exists (
       select 1 from public.app_roles
-      where id=public.user_roles.role_id and role_key=any(role_keys)
+      where id=public.user_roles.role_id and role_key=any(role_keys) and (employee_role or membership_role)
     );
   foreach key in array role_keys loop
     insert into public.user_roles(user_id,role_id,source)
-    select target,id,'discord' from public.app_roles where role_key=key
+    select target,id,'discord' from public.app_roles where role_key=key and (employee_role or membership_role)
     on conflict(user_id,role_id) do update set source='discord';
   end loop;
   if rank_name is not null then
@@ -1621,6 +1888,7 @@ create or replace function public.bot_claim_reward(discord_id text, reward_actio
 returns jsonb language plpgsql security definer set search_path = public
 as $$
 declare uid uuid; cooldown interval; last_used timestamptz; reward bigint;
+  active_tier text; bonus_percent numeric;
 begin
   if reward_action not in ('work','daily') then raise exception 'Invalid reward'; end if;
   perform pg_advisory_xact_lock(hashtext(discord_id||':'||reward_action));
@@ -1632,6 +1900,13 @@ begin
     return jsonb_build_object('ok',false,'retry_at',last_used+cooldown);
   end if;
   reward := case when reward_action='work' then 50+floor(random()*51)::integer else 300+floor(random()*201)::integer end;
+  select membership_tier into active_tier from public.vip_memberships
+    where user_id=uid and expires_at>now() order by expires_at desc limit 1;
+  if active_tier is not null then
+    select (setting_value->active_tier->>'work_daily_bonus_percent')::numeric into bonus_percent
+      from public.system_settings where setting_key='membership_tiers';
+    reward := round(reward*(100+coalesce(bonus_percent,0))/100)::bigint;
+  end if;
   insert into public.bot_economy_cooldowns(discord_user_id,action,last_used_at) values(discord_id,reward_action,now())
     on conflict(discord_user_id,action) do update set last_used_at=excluded.last_used_at;
   update public.users set wallet_balance=wallet_balance+reward where id=uid;
@@ -1658,42 +1933,11 @@ $$;
 create or replace function public.bot_purchase_store_item(discord_id text, item_name text, item_kind text)
 returns void language plpgsql security definer set search_path = public
 as $$
-declare uid uuid; price bigint; expiry_days integer; membership_days integer; amount_text text; settings_key text; vip_settings jsonb;
+declare uid uuid;
 begin
-  select id into uid from public.users where discord_user_id=discord_id for update;
+  select id into uid from public.users where discord_user_id=discord_id;
   if uid is null then raise exception 'Link your Discord account on the website first'; end if;
-  if item_kind='vip' then
-    select setting_value into vip_settings from public.system_settings where setting_key='vip_membership';
-    if vip_settings is null then raise exception 'VIP membership is not configured'; end if;
-    if exists(select 1 from public.vip_memberships where user_id=uid and expires_at>now()) then
-      raise exception 'You already have an active VIP membership';
-    end if;
-    price := (vip_settings->>'price')::bigint;
-    membership_days := (vip_settings->>'duration_days')::integer;
-    update public.users set wallet_balance=wallet_balance-price where id=uid and wallet_balance>=price;
-    if not found then raise exception 'Insufficient balance'; end if;
-    insert into public.vip_memberships(user_id,expires_at) values(uid,now()+make_interval(days=>membership_days));
-  elsif item_kind='unlock' then
-    select (setting_value->>item_name)::bigint into price from public.system_settings where setting_key='class_unlock_prices';
-    if price is null then raise exception 'Unknown unlock'; end if;
-    if exists(select 1 from public.class_unlocks where user_id=uid and class_name=item_name) then raise exception 'Already unlocked'; end if;
-    update public.users set wallet_balance=wallet_balance-price where id=uid and wallet_balance>=price;
-    if not found then raise exception 'Insufficient balance'; end if;
-    insert into public.class_unlocks(user_id,class_name) values(uid,item_name);
-  elsif item_kind in ('ticket','charter') then
-    if item_kind='ticket' and not exists(select 1 from public.class_unlocks where user_id=uid and class_name=item_name) then raise exception 'Unlock this class first'; end if;
-    if item_kind='charter' and not exists(select 1 from public.class_unlocks where user_id=uid and class_name='Private Jet Exclusive') then raise exception 'Unlock Private Jet Exclusive first'; end if;
-    settings_key:=case when item_kind='ticket' then 'ticket_prices' else 'charter_tickets' end;
-    select setting_value->>item_name into amount_text from public.system_settings where setting_key=settings_key;
-    if amount_text is null or amount_text='null' then raise exception 'Unknown or unavailable item'; end if;
-    price:=amount_text::bigint;
-    update public.users set wallet_balance=wallet_balance-price where id=uid and wallet_balance>=price;
-    if not found then raise exception 'Insufficient balance'; end if;
-    select (setting_value #>> '{}')::integer into expiry_days from public.system_settings
-      where setting_key=case when item_kind='ticket' then 'ticket_expiry_days' else 'charter_expiry_days' end;
-    insert into public.ticket_inventory(user_id,ticket_kind,ticket_name,expires_at)
-      values(uid,case when item_kind='ticket' then 'class' else 'charter' end,item_name,now()+make_interval(days=>coalesce(expiry_days,7)));
-  else raise exception 'Invalid item type'; end if;
+  perform public.purchase_store_item_for_user(uid,item_name,item_kind);
 end;
 $$;
 
@@ -1707,7 +1951,7 @@ begin
   where user_id=target_user and expires_at>now()
   order by expires_at desc limit 1 for update;
   if not found then raise exception 'No active VIP membership'; end if;
-  select setting_value into settings from public.system_settings where setting_key='vip_membership';
+  select setting_value->'vip_member_status' into settings from public.system_settings where setting_key='membership_tiers';
   if settings is null then raise exception 'VIP membership is not configured'; end if;
   reward_amount := (settings->>'reward_amount')::bigint;
   reward_cap := (settings->>'reward_cap')::bigint;
@@ -1725,6 +1969,37 @@ begin
   update public.users set wallet_balance=wallet_balance+reward where id=target_user;
   return jsonb_build_object('ok',true,'reward',reward,'total_earned',membership.total_earned+reward,
     'reward_cap',reward_cap,'expires_at',membership.expires_at);
+end;
+$$;
+
+create or replace function public.claim_executive_weekly_ticket(requested_class text)
+returns jsonb language plpgsql security definer set search_path = public
+as $$
+declare membership public.vip_memberships%rowtype; config jsonb; ticket_days integer;
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  select * into membership from public.vip_memberships
+    where user_id=auth.uid() and membership_tier='executive_club' and expires_at>now()
+    order by expires_at desc limit 1 for update;
+  if not found then raise exception 'An active Executive Club membership is required'; end if;
+  select setting_value->'executive_club' into config from public.system_settings where setting_key='membership_tiers';
+  if membership.last_weekly_ticket_at is not null and
+    membership.last_weekly_ticket_at + make_interval(days=>(config->>'weekly_free_ticket_cooldown_days')::integer)>now() then
+    return jsonb_build_object('ok',false,'retry_at',membership.last_weekly_ticket_at+
+      make_interval(days=>(config->>'weekly_free_ticket_cooldown_days')::integer));
+  end if;
+  if requested_class not in ('Economy','Premium Economy') then raise exception 'Choose Economy or Premium Economy'; end if;
+  if not exists(select 1 from public.class_unlocks where user_id=auth.uid() and class_name=requested_class) then
+    raise exception 'Unlock this class before claiming its free ticket';
+  end if;
+  select (setting_value #>> '{}')::integer into ticket_days
+    from public.system_settings where setting_key='ticket_expiry_days';
+  perform set_config('app.reason','Executive Club weekly free ticket claimed',true);
+  insert into public.ticket_inventory(user_id,ticket_kind,ticket_name,purchase_price,expires_at)
+    values(auth.uid(),'class',requested_class,0,now()+make_interval(days=>coalesce(ticket_days,7)));
+  update public.vip_memberships set last_weekly_ticket_at=now() where id=membership.id;
+  return jsonb_build_object('ok',true,'ticket_name',requested_class,
+    'next_claim_at',now()+make_interval(days=>(config->>'weekly_free_ticket_cooldown_days')::integer));
 end;
 $$;
 
@@ -1774,10 +2049,12 @@ begin
     update public.vip_memberships
     set expiry_role_sync_queued_at=now()
     where expires_at<=now() and expiry_role_sync_queued_at is null
-    returning user_id
+    returning user_id,membership_tier
   )
   insert into public.role_sync_queue(user_id,role_key,action,source)
-  select distinct user_id,'vip','sync','admin' from expired;
+  select distinct user_id,case membership_tier
+    when 'executive_club' then 'executive_club' else 'vip' end,'sync','admin'
+  from expired;
 end;
 $$;
 
@@ -1822,7 +2099,8 @@ create policy "Flight hosts read wallet reward queue" on public.flight_wallet_re
 create policy "Inventory self or staff read" on public.ticket_inventory for select using (user_id=auth.uid() or public.current_user_has_tier(3));
 create policy "VIP membership self or staff read" on public.vip_memberships for select using (user_id=auth.uid() or public.current_user_has_tier(3));
 create policy "Class unlock self read" on public.class_unlocks for select using (user_id=auth.uid() or public.current_user_has_tier(3));
-create policy "Bookings public manifests and self" on public.bookings for select using (user_id=auth.uid() or public.current_user_has_tier(1));
+create policy "Bookings public manifests and self" on public.bookings for select
+  using (user_id=auth.uid() or public.current_user_is_employee() or public.current_user_has_tier(1));
 create policy "Shifts self or staff read" on public.clock_sessions for select using (user_id=auth.uid() or public.current_user_has_tier(3));
 create policy "Applications self or HR read" on public.applications for select using (user_id=auth.uid() or public.current_user_has_tier(2));
 create policy "Audit log tier four read" on public.audit_logs for select using (public.current_user_has_tier(4));
@@ -1846,6 +2124,7 @@ grant select on public.users, public.user_roles, public.ticket_inventory, public
 revoke all on public.flight_wallet_rewards from anon, authenticated;
 grant select on public.flight_wallet_rewards to authenticated;
 grant select on public.audit_logs to authenticated;
+revoke all on function public.purchase_store_item_for_user(uuid,text,text) from public, anon, authenticated, service_role;
 revoke execute on function public.bot_sync_discord_member(text,text[],text,text[]),
   public.bot_claim_reward(text,text), public.bot_transfer_wallet(text,text,bigint),
   public.bot_purchase_store_item(text,text,text), public.bot_claim_vip_reward(text),
@@ -1857,7 +2136,9 @@ grant execute on function public.bot_sync_discord_member(text,text[],text,text[]
   public.bot_purchase_store_item(text,text,text), public.bot_claim_vip_reward(text),
   public.bot_reconcile_expired_ticket_roles(), public.bot_reconcile_expired_vip_roles() to service_role;
 revoke execute on function public.submit_application(text,jsonb), public.book_flight(uuid,text),
-  public.purchase_store_item(text,text), public.claim_vip_reward(), public.clock_in(uuid), public.clock_out(),
+  public.purchase_store_item(text,text), public.claim_vip_reward(), public.claim_executive_weekly_ticket(text),
+  public.cancel_booking(uuid), public.refund_unused_ticket(uuid), public.cancel_my_jet_request(uuid),
+  public.get_jet_request_queue(), public.cancel_jet_request(uuid,text), public.clock_in(uuid), public.clock_out(),
   public.review_application(uuid,text,text), public.cancel_flight(uuid,text),
   public.mark_paid(uuid,text), public.set_user_pay_rate(uuid,numeric,text),
   public.adjust_wallet_balance(uuid,bigint,text),
@@ -1872,7 +2153,9 @@ revoke execute on function public.submit_application(text,jsonb), public.book_fl
 revoke all on function public.queue_flight_wallet_rewards() from public, anon, authenticated;
 revoke execute on function public.approve_flight_wallet_rewards(uuid,text) from public, anon, authenticated;
 grant execute on function public.submit_application(text,jsonb), public.book_flight(uuid,text),
-  public.purchase_store_item(text,text), public.claim_vip_reward(), public.clock_in(uuid), public.clock_out(),
+  public.purchase_store_item(text,text), public.claim_vip_reward(), public.claim_executive_weekly_ticket(text),
+  public.cancel_booking(uuid), public.refund_unused_ticket(uuid), public.cancel_my_jet_request(uuid),
+  public.get_jet_request_queue(), public.cancel_jet_request(uuid,text), public.clock_in(uuid), public.clock_out(),
   public.review_application(uuid,text,text), public.cancel_flight(uuid,text),
   public.mark_paid(uuid,text), public.set_user_pay_rate(uuid,numeric,text),
   public.adjust_wallet_balance(uuid,bigint,text),

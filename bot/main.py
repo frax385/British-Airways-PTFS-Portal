@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -53,21 +54,29 @@ def clip(value, limit=1000):
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def build_store_products(settings):
+def build_store_products(settings, membership_tier=None):
     unlocks = settings.get("class_unlock_prices") or {}
     tickets = settings.get("ticket_prices") or {}
     charters = settings.get("charter_tickets") or {}
+    memberships = settings.get("membership_tiers") or {}
+    member_config = memberships.get(membership_tier) or {}
     products = []
 
-    def add(kind, name, title, description, price):
+    def add(kind, name, title, description, price, discount_percent=0):
         if price is not None:
+            original_price = int(price)
+            discounted_price = int(
+                (Decimal(original_price) * (100 - Decimal(discount_percent)) / 100)
+                .quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+            )
             products.append(
                 {
                     "kind": kind,
                     "name": name,
                     "title": title,
                     "description": description,
-                    "price": int(price),
+                    "price": discounted_price,
+                    "original_price": original_price,
                 }
             )
 
@@ -89,18 +98,32 @@ def build_store_products(settings):
         ("charter", "Luxury A350", "Private jet booking - Luxury A350", "Use this charter ticket to request a Luxury A350 flight. Expires in 14 days if unused.", charters.get("Luxury A350")),
     )
     for kind, name, title, description, price in ordered:
-        add(kind, name, title, description, price)
+        discount = 0
+        if kind == "ticket":
+            discount = member_config.get("ticket_discount_percent", 0)
+            expiry = member_config.get("class_ticket_expiry_days", 7)
+            description = f"Use one ticket to book an {name} flight. Expires after {int(expiry)} days if unused."
+        elif kind == "charter":
+            discount = member_config.get("charter_discount_percent", 0)
+            expiry = member_config.get("charter_ticket_expiry_days", 14)
+            description = f"Use one charter ticket to request a {name} flight. Expires after {int(expiry)} days if unused."
+        add(kind, name, title, description, price, discount)
 
-    vip = settings.get("vip_membership") or {}
-    add(
-        "vip",
-        "VIP Member Status",
-        "VIP Member Status",
-        f"30-day membership. Claim £{int(vip.get('reward_amount', 2500)):,} every "
-        f"{int(vip.get('reward_interval_hours', 2))} hours, up to "
-        f"£{int(vip.get('reward_cap', 900000)):,} total.",
-        vip.get("price", 100000),
-    )
+    names = {
+        "frequent_flyer": "Frequent Flyer",
+        "executive_club": "Executive Club",
+        "vip_member_status": "VIP Member Status",
+    }
+    for key, title in names.items():
+        tier = memberships.get(key) or {}
+        text = f"{int(tier.get('duration_days', 30))}-day membership."
+        if tier.get("reward_amount"):
+            text += (
+                f" Claim £{int(tier['reward_amount']):,} every "
+                f"{int(tier['reward_interval_hours'])} hours, capped at "
+                f"£{int(tier['reward_cap']):,} per membership."
+            )
+        add("membership", key, title, text, tier.get("price"))
     return products
 
 
@@ -212,9 +235,56 @@ def parse_departure(date_text, time_text):
 
 
 async def get_role_map():
-    app_roles, ranks, settings = await asyncio.gather(
-        execute(supabase.table("app_roles").select("role_key,discord_role_id")),
-        execute(supabase.table("ranks").select("id,rank_key,department_key,discord_role_id,sort_order")),
+    app_roles = await execute(
+        supabase.table("app_roles")
+        .select("role_key,discord_role_id,employee_role,membership_role")
+        .or_("employee_role.eq.true,membership_role.eq.true")
+    )
+    managed_role_keys = {item["role_key"] for item in app_roles}
+    employee_role_keys = {item["role_key"] for item in app_roles if item.get("employee_role")}
+    ranks, settings = await asyncio.gather(
+        execute(
+            supabase.table("ranks")
+            .select("id,rank_key,department_key,discord_role_id,sort_order")
+            .in_("department_key", sorted(employee_role_keys))
+        ) if employee_role_keys else asyncio.sleep(0, result=[]),
+        execute(
+            supabase.table("system_settings")
+            .select("setting_key,setting_value")
+            .in_("setting_key", ["discord_role_ids", "discord_role_names"])
+        ),
+    )
+    ranks = [item for item in ranks if item.get("department_key") in employee_role_keys]
+    managed_role_keys.update(f"rank:{item['rank_key']}" for item in ranks)
+    employee_role_keys.update(f"rank:{item['rank_key']}" for item in ranks)
+    settings_by_key = {row["setting_key"]: row["setting_value"] for row in settings}
+    role_ids = {
+        str(key): str(value)
+        for key, value in settings_by_key.get("discord_role_ids", {}).items()
+        if value and key in managed_role_keys
+    }
+    role_names = {
+        str(key): str(value)
+        for key, value in settings_by_key.get("discord_role_names", {}).items()
+        if value and key in managed_role_keys
+    }
+    for item in app_roles:
+        if item.get("discord_role_id"):
+            role_ids[item["role_key"]] = str(item["discord_role_id"])
+    for item in ranks:
+        if item.get("discord_role_id"):
+            role_ids[f"rank:{item['rank_key']}"] = str(item["discord_role_id"])
+    return role_ids, role_names, ranks, managed_role_keys, employee_role_keys
+
+
+async def get_access_role_map():
+    access_keys = {"flight_host", "full_admin"}
+    app_roles, settings = await asyncio.gather(
+        execute(
+            supabase.table("app_roles")
+            .select("role_key,discord_role_id")
+            .in_("role_key", sorted(access_keys))
+        ),
         execute(
             supabase.table("system_settings")
             .select("setting_key,setting_value")
@@ -223,22 +293,19 @@ async def get_role_map():
     )
     settings_by_key = {row["setting_key"]: row["setting_value"] for row in settings}
     role_ids = {
-        str(key): str(value)
+        key: str(value)
         for key, value in settings_by_key.get("discord_role_ids", {}).items()
-        if value
+        if key in access_keys and value
     }
     role_names = {
-        str(key): str(value)
+        key: str(value)
         for key, value in settings_by_key.get("discord_role_names", {}).items()
-        if value
+        if key in access_keys and value
     }
     for item in app_roles:
         if item.get("discord_role_id"):
             role_ids[item["role_key"]] = str(item["discord_role_id"])
-    for item in ranks:
-        if item.get("discord_role_id"):
-            role_ids[f"rank:{item['rank_key']}"] = str(item["discord_role_id"])
-    return role_ids, role_names, ranks
+    return role_ids, role_names
 
 
 def resolve_role(guild, role_key, role_ids, role_names):
@@ -263,56 +330,19 @@ def resolve_role(guild, role_key, role_ids, role_names):
 
 
 async def role_is_desired(role_key, user_id, user, roles, ranks, role_ids, role_names):
-    if role_key == "flight_booked":
-        bookings = await execute(
-            supabase.table("bookings").select("flight_id").eq("user_id", user_id).eq("status", "Booked")
-        )
-        flight_ids = [booking["flight_id"] for booking in bookings]
-        if not flight_ids:
-            return False
-        active = await execute(
-            supabase.table("flights")
-            .select("id")
-            .in_("id", flight_ids)
-            .in_("status", ["Scheduled", "Boarding", "Departing", "In Air"])
-        )
-        return bool(active)
-
-    if role_key == "vip":
+    if role_key in ("vip", "executive_club"):
         memberships = await execute(
             supabase.table("vip_memberships")
-            .select("id")
+            .select("membership_tier")
             .eq("user_id", user_id)
             .gt("expires_at", datetime.now(timezone.utc).isoformat())
+            .order("expires_at", desc=True)
             .limit(1)
         )
-        return bool(memberships)
-
-    if role_key.startswith("class:"):
-        unlocks = await execute(
-            supabase.table("class_unlocks")
-            .select("class_name")
-            .eq("user_id", user_id)
-            .eq("class_name", role_key[6:])
-            .limit(1)
-        )
-        return bool(unlocks)
-
-    if role_key.startswith(("ticket:", "charter:")):
-        ticket_kind = "class" if role_key.startswith("ticket:") else "charter"
-        ticket_name = role_key.split(":", 1)[1]
-        tickets = await execute(
-            supabase.table("ticket_inventory")
-            .select("id")
-            .eq("user_id", user_id)
-            .eq("ticket_kind", ticket_kind)
-            .eq("ticket_name", ticket_name)
-            .is_("used_at", "null")
-            .gt("expires_at", datetime.now(timezone.utc).isoformat())
-            .limit(1)
-        )
-        return bool(tickets)
-
+        return bool(memberships and (
+            (role_key == "vip" and memberships[0]["membership_tier"] == "vip_member_status")
+            or (role_key == "executive_club" and memberships[0]["membership_tier"] == "executive_club")
+        ))
     if role_key.startswith("rank:"):
         rank_key = role_key[5:]
         rank = next((item for item in ranks if item["rank_key"] == rank_key), None)
@@ -376,7 +406,7 @@ async def drain_role_queue():
     if not jobs:
         return
     guild = bot.get_guild(guild_id) or await bot.fetch_guild(guild_id)
-    role_ids, role_names, ranks = await get_role_map()
+    role_ids, role_names, ranks, managed_role_keys, _ = await get_role_map()
     for job in jobs:
         claimed = await execute(
             supabase.table("role_sync_queue")
@@ -386,6 +416,21 @@ async def drain_role_queue():
             .select("id")
         )
         if not claimed:
+            continue
+        if job["role_key"] not in managed_role_keys:
+            log.info("Ignoring non-employee role sync job %s for %s", job["id"], job["role_key"])
+            await execute(
+                supabase.table("role_sync_queue")
+                .update(
+                    {
+                        "status": "done",
+                        "processing_at": None,
+                        "processed_at": datetime.utcnow().isoformat(),
+                        "error_message": None,
+                    }
+                )
+                .eq("id", job["id"])
+            )
             continue
         try:
             await sync_role_job(guild, job, role_ids, role_names, ranks)
@@ -412,35 +457,36 @@ async def drain_role_queue():
 
 async def sync_member_from_discord(member):
     try:
-        role_ids, role_names, ranks = await get_role_map()
+        role_ids, role_names, ranks, _, employee_role_keys = await get_role_map()
         mapped_keys = set(role_ids) | set(role_names)
-        special_prefixes = ("rank:", "class:", "ticket:", "charter:")
+        employee_mapped_keys = mapped_keys.intersection(employee_role_keys)
         held_keys = []
-        for key in mapped_keys:
-            if key.startswith(special_prefixes) or key == "flight_booked":
+        for key in employee_mapped_keys:
+            if key.startswith("rank:"):
                 continue
             role = resolve_role(member.guild, key, role_ids, role_names)
             if role in member.roles:
                 held_keys.append(key)
         held_ranks = [
             rank for rank in ranks
-            if f"rank:{rank['rank_key']}" in mapped_keys
+            if f"rank:{rank['rank_key']}" in employee_mapped_keys
             and resolve_role(member.guild, f"rank:{rank['rank_key']}", role_ids, role_names) in member.roles
         ]
         rank_name = max(held_ranks, key=lambda item: (item["sort_order"], item["rank_key"]))["rank_key"] if held_ranks else None
         for rank in held_ranks:
             department = rank.get("department_key")
-            if department and department in mapped_keys:
+            if department and department in employee_mapped_keys:
                 held_keys.append(department)
         if held_ranks:
-            held_keys.extend(key for key in ("employee", "staff") if key in mapped_keys)
+            if "employee" in employee_mapped_keys:
+                held_keys.append("employee")
         await rpc(
             "bot_sync_discord_member",
             {
                 "discord_id": str(member.id),
                 "role_keys": sorted(set(held_keys)),
                 "rank_name": rank_name,
-                "managed_role_keys": sorted(mapped_keys),
+                "managed_role_keys": sorted(employee_mapped_keys),
             },
         )
     except Exception as error:
@@ -615,7 +661,6 @@ async def poll_queues():
     for name, operation in (
         ("heartbeat", write_heartbeat),
         ("expired-ticket-role", lambda: rpc("bot_reconcile_expired_ticket_roles", {})),
-        ("expired-vip-role", lambda: rpc("bot_reconcile_expired_vip_roles", {})),
         ("role", drain_role_queue),
         ("flight", drain_flight_queue),
     ):
@@ -623,6 +668,19 @@ async def poll_queues():
             await operation()
         except Exception:
             log.exception("%s queue poll failed", name)
+
+
+@tasks.loop(hours=1)
+async def reconcile_expired_memberships():
+    try:
+        await rpc("bot_reconcile_expired_vip_roles", {})
+    except Exception:
+        log.exception("Expired membership reconciliation failed")
+
+
+@reconcile_expired_memberships.before_loop
+async def before_reconcile_expired_memberships():
+    await bot.wait_until_ready()
 
 
 @poll_queues.before_loop
@@ -637,6 +695,8 @@ async def on_ready():
     await bot.tree.sync(guild=guild)
     if not poll_queues.is_running():
         poll_queues.start()
+    if not reconcile_expired_memberships.is_running():
+        reconcile_expired_memberships.start()
     log.info("Connected as %s", bot.user)
 
 
@@ -675,7 +735,7 @@ async def daily(interaction: discord.Interaction):
     await claim_reward(interaction, "daily")
 
 
-@bot.tree.command(name="vip-claim", description="Claim a VIP membership wallet reward.")
+@bot.tree.command(name="vip-claim", description="Claim a VIP Member Status wallet payout.")
 async def vip_claim(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     result = await rpc("bot_claim_vip_reward", {"discord_id": str(interaction.user.id)})
@@ -688,7 +748,7 @@ async def vip_claim(interaction: discord.Interaction):
         return await interaction.followup.send(result.get("message", "VIP reward unavailable."), ephemeral=True)
     await interaction.followup.send(
         f"VIP reward claimed: **£{int(result['reward']):,}**. "
-        f"Lifetime VIP earnings: **£{int(result['total_earned']):,} / £{int(result['reward_cap']):,}**.",
+        f"Membership-cycle payouts: **£{int(result['total_earned']):,} / £{int(result['reward_cap']):,}**.",
         ephemeral=True,
     )
 
@@ -699,10 +759,25 @@ async def store(interaction: discord.Interaction):
     data = await execute(
         supabase.table("system_settings")
         .select("setting_key,setting_value")
-        .in_("setting_key", ["class_unlock_prices", "ticket_prices", "charter_tickets", "vip_membership"])
+        .in_("setting_key", ["class_unlock_prices", "ticket_prices", "charter_tickets", "membership_tiers"])
     )
     settings = {row["setting_key"]: row["setting_value"] for row in data}
-    products = build_store_products(settings)
+    user_rows = await execute(
+        supabase.table("users").select("id").eq("discord_user_id", str(interaction.user.id)).limit(1)
+    )
+    membership_tier = None
+    if user_rows:
+        memberships = await execute(
+            supabase.table("vip_memberships")
+            .select("membership_tier")
+            .eq("user_id", user_rows[0]["id"])
+            .gt("expires_at", datetime.now(timezone.utc).isoformat())
+            .order("expires_at", desc=True)
+            .limit(1)
+        )
+        if memberships:
+            membership_tier = memberships[0]["membership_tier"]
+    products = build_store_products(settings, membership_tier)
     view = StoreView(interaction.user.id, products)
     await interaction.followup.send(embed=view.make_embed(), view=view, ephemeral=True)
 
@@ -713,7 +788,7 @@ async def store(interaction: discord.Interaction):
         app_commands.Choice(name="One-time class unlock", value="unlock"),
         app_commands.Choice(name="Class ticket", value="ticket"),
         app_commands.Choice(name="Private jet charter ticket", value="charter"),
-        app_commands.Choice(name="VIP membership", value="vip"),
+        app_commands.Choice(name="Membership", value="membership"),
     ]
 )
 async def buy(
@@ -786,7 +861,7 @@ async def flight_host(
 ):
     if not isinstance(interaction.user, discord.Member) or interaction.guild is None:
         return await interaction.response.send_message("This command can only be used by a server member.", ephemeral=True)
-    role_ids, role_names, _ = await get_role_map()
+    role_ids, role_names = await get_access_role_map()
     flight_host_role = resolve_role(interaction.guild, "flight_host", role_ids, role_names)
     admin_role = resolve_role(interaction.guild, "full_admin", role_ids, role_names)
     if flight_host_role not in interaction.user.roles and admin_role not in interaction.user.roles:
@@ -853,24 +928,6 @@ async def flight_host(
             .eq("status", "pending")
         )
     await interaction.followup.send(f"Flight **{flight_number}** saved and mirrored: {message.jump_url}", ephemeral=True)
-
-
-@bot.tree.command(name="clear-flight-booked", description="Remove the Flight Booked role from all members.")
-async def clear_flight_booked(interaction: discord.Interaction):
-    if not isinstance(interaction.user, discord.Member) or interaction.guild is None:
-        return await interaction.response.send_message("This command can only be used by a server member.", ephemeral=True)
-    role_ids, role_names, _ = await get_role_map()
-    admin_role = resolve_role(interaction.guild, "full_admin", role_ids, role_names)
-    if admin_role not in interaction.user.roles:
-        return await interaction.response.send_message("You do not have permission to use this command.", ephemeral=True)
-    role = resolve_role(interaction.guild, "flight_booked", role_ids, role_names)
-    await interaction.response.defer(ephemeral=True)
-    removed = 0
-    async for member in interaction.guild.fetch_members():
-        if role in member.roles:
-            await member.remove_roles(role, reason="Flight booking cleared by an admin")
-            removed += 1
-    await interaction.followup.send(f"Removed the Flight Booked role from {removed} member(s).", ephemeral=True)
 
 
 @bot.tree.error

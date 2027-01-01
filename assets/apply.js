@@ -8,6 +8,21 @@ document.addEventListener("DOMContentLoaded", async () => {
   let applicationRows = [];
 
   roleSelect.innerHTML = APPLICATIONS.map(role => `<option>${escapeHtml(role)}</option>`).join("");
+  const applicationSettingKeys = APPLICATIONS.map(role => `application_open_${role}`);
+  const { data: applicationSettings, error: settingsError } = await db.from("system_settings")
+    .select("setting_key,setting_value").in("setting_key", applicationSettingKeys);
+  if (settingsError) {
+    showMessage(qs("#global-message"), settingsError.message, true);
+    return;
+  }
+  for (const setting of applicationSettings) {
+    if (setting.setting_value !== true) {
+      closedRoles.add(setting.setting_key.slice("application_open_".length));
+    }
+  }
+  for (const option of roleSelect.options) {
+    option.disabled = closedRoles.has(option.value);
+  }
   qs("#shared-requirements").innerHTML = `<legend>I agree and I meet all requirements to work for British Airways PTFS.</legend>
     <div class="agreement-list">${SHARED_APPLICATION_REQUIREMENTS.map(item => `<label class="agreement-item">
       <input type="checkbox" name="shared_${escapeHtml(item.key)}" value="true" required>
