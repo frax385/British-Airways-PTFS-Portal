@@ -2040,7 +2040,7 @@ begin
   if trim(coalesce(reason,''))='' then raise exception 'A reason is required'; end if;
   perform set_config('app.reason',reason,true);
   if action_name='set_rank' then
-    update public.users set rank_id=value::uuid where id=target_user;
+    update public.users set rank_id=nullif(trim(coalesce(value,'')),'')::uuid where id=target_user;
     if not found then raise exception 'Employee not found'; end if;
   elsif action_name='add_license' then
     insert into public.aircraft_licenses(user_id,aircraft,granted_by) values(target_user,trim(value),auth.uid())
