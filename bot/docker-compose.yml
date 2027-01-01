@@ -5,3 +5,5 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    environment:
+      DISCORD_FLIGHT_EVENT_CHANNEL_ID: ${DISCORD_FLIGHT_EVENT_CHANNEL_ID:-1441548506895749262}

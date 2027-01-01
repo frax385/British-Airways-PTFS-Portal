@@ -5,7 +5,7 @@ Static GitHub Pages portal, Supabase PostgreSQL/Auth backend, and a small Discor
 ## Project layout
 
 - `index.html` — public scheduled-flight list and booking panel.
-- `apply/index.html`, `profile/index.html`, `dashboard/index.html`, `store/index.html`, `menu/index.html`, `staff/index.html` — clean folder-based routes.
+- `apply/index.html`, `profile/index.html`, `dashboard/index.html`, `store/index.html`, `menu/index.html`, `staff/index.html`, `owner/index.html` — clean folder-based routes.
 - `assets/` — shared styles, Supabase client, configuration, and route modules.
 - `supabase/schema.sql` — schema, RLS policies, triggers, RPCs, initial settings, and example ranks/roles.
 - `bot/` — Python Discord bot, Supabase-backed flight/role/economy sync, migration utility, and CasaOS deployment files.
@@ -15,14 +15,14 @@ The in-flight menu is available from a boarding pass while its flight is marked 
 ## 1. Supabase setup
 
 1. Create a Supabase project and run `supabase/schema.sql` once in **SQL Editor**.
-   Existing projects should also run each new script in `supabase/migrations/` once. The wallet-adjustment feature requires `20261230_admin_adjust_wallet.sql`; post-flight rewards require `20261230_postflight_wallet_rewards.sql`; safe Discord role reconciliation requires `20261231_safe_discord_role_sync.sql`, followed by `20261231_employee_only_role_sync_and_audit_names.sql`, `20270101_tiered_memberships_and_refunds.sql`, `20270102_inflight_menu_ordering.sql`, `20270103_passenger_capacity_limit.sql`, `20270104_passenger_miles_and_badges.sql`, `20270105_rebalance_passenger_miles.sql`, `20270106_badge_only_shop_and_owner_preview.sql`, `20270107_fix_system_setting_save.sql`, `20270108_allow_unranked_employees.sql`, `20270109_aircraft_license_discord_sync.sql`, `20270110_fix_flight_crew_department_ambiguity.sql`, `20270111_round_robux_up.sql`, and `20270112_per_member_staff_access.sql`.
+   Existing projects should also run each new script in `supabase/migrations/` once. The wallet-adjustment feature requires `20261230_admin_adjust_wallet.sql`; post-flight rewards require `20261230_postflight_wallet_rewards.sql`; safe Discord role reconciliation requires `20261231_safe_discord_role_sync.sql`, followed by `20261231_employee_only_role_sync_and_audit_names.sql`, `20270101_tiered_memberships_and_refunds.sql`, `20270102_inflight_menu_ordering.sql`, `20270103_passenger_capacity_limit.sql`, `20270104_passenger_miles_and_badges.sql`, `20270105_rebalance_passenger_miles.sql`, `20270106_badge_only_shop_and_owner_preview.sql`, `20270107_fix_system_setting_save.sql`, `20270108_allow_unranked_employees.sql`, `20270109_aircraft_license_discord_sync.sql`, `20270110_fix_flight_crew_department_ambiguity.sql`, `20270111_round_robux_up.sql`, `20270112_per_member_staff_access.sql`, `20270113_owner_data_management.sql`, and `20270114_discord_scheduled_events.sql`.
 2. In **Authentication → Providers → Discord**, enable Discord and enter the Discord OAuth application client ID and secret. In the Discord Developer Portal, add the Supabase callback URL:
 
    `https://<SUPABASE_PROJECT_REF>.supabase.co/auth/v1/callback`
 
 3. In Supabase **Authentication → URL Configuration**, set the site URL to your Pages origin and add the exact deployed URLs (including the trailing slash) to Additional Redirect URLs. For the clean `/apply/`, `/dashboard/`, etc. paths, publish as a GitHub user/organization site or attach a custom domain so the site is at the domain root.
 4. Put the Supabase project URL and **anon/public** key in `assets/config.js`. Never put the `service_role` key in the website or commit it to the repository.
-5. The bot polls `public.role_sync_queue` and `public.flight_sync_queue`; Realtime is optional.
+5. The bot polls `public.role_sync_queue`, `public.flight_sync_queue`, and `public.flight_event_cleanup_queue`; Realtime is optional.
 6. Configure rank and role Discord IDs. Example (replace the IDs):
 
    ```sql
@@ -94,8 +94,8 @@ From the project root, run `python -m http.server 8765 --bind 127.0.0.1`, then o
 
 ## 3. Discord bot on CasaOS
 
-1. Create a Discord application and bot. Enable the **Server Members Intent** in Bot → Privileged Gateway Intents. Add the bot with `bot` and `applications.commands` scopes. Grant **Manage Roles**, **Send Messages**, and **Embed Links**; ensure its highest role is above every role it manages. Do not grant Administrator.
-2. Copy `bot/.env.example` to `bot/.env` and set the fresh bot token, application ID, server ID, flight-host channel ID, Supabase URL, and Supabase **service-role** key. Keep `.env` private and do not commit it.
+1. Create a Discord application and bot. Enable the **Server Members Intent** in Bot → Privileged Gateway Intents. Add the bot with `bot` and `applications.commands` scopes. Grant **Manage Roles**, **Manage Events**, **Send Messages**, and **Embed Links**; ensure its highest role is above every role it manages. Do not grant Administrator.
+2. Copy `bot/.env.example` to `bot/.env` and set the fresh bot token, application ID, server ID, flight-host channel ID, flight-event voice channel ID, Supabase URL, and Supabase **service-role** key. Keep `.env` private and do not commit it.
 3. Deploy `bot/docker-compose.yml` from the `bot` directory in CasaOS, or run:
 
    ```sh
@@ -103,7 +103,7 @@ From the project root, run `python -m http.server 8765 --bind 127.0.0.1`, then o
    docker compose logs -f ba-ptfs-bot
    ```
 
-   Compose restarts the container unless stopped. The bot registers `/flight-host`, `/balance`, `/work`, `/daily`, `/vip-claim`, `/sync-licenses`, `/store`, `/buy`, and `/pay`. `/flight-host` requires `Flight Host` or `FlyCoreX - Admin`, keeps the free-text departmental roster workflow, accepts an optional plane-arrival time, upserts to Supabase, and creates or edits the mirrored embed. Website flight/status/booking changes are sent to Discord through `flight_sync_queue`. After migration `20270109`, the bot imports existing aircraft-license roles into linked portal profiles once; `/sync-licenses` lets a member repeat that import later.
+   Compose restarts the container unless stopped. The bot registers `/flight-host`, `/balance`, `/work`, `/daily`, `/vip-claim`, `/sync-licenses`, `/store`, `/buy`, and `/pay`. `/flight-host` requires `Flight Host` or `FlyCoreX - Admin`, keeps the free-text departmental roster workflow, accepts an optional plane-arrival time, upserts to Supabase, and creates or edits the mirrored embed. Website flight/status/booking changes are sent to Discord through `flight_sync_queue`. Scheduled voice events use the configured event voice-channel ID, start at boarding time (falling back to departure), and default to two hours. Deleted flights enqueue their associated event for bot cleanup. After migration `20270109`, the bot imports existing aircraft-license roles into linked portal profiles once; `/sync-licenses` lets a member repeat that import later.
 4. Employee Discord role changes are reconciled to `user_roles` and `users.rank_id`; aircraft-license role changes update `aircraft_licenses`, while portal grants/revocations sync through `role_sync_queue`. The bot does not manage `Flight Booked`, staff-tier, certified, creator, or other unrelated community roles. Economy pounds remain separate from payroll Robux.
 
 ### FlyCoreX SQLite migration
@@ -142,5 +142,6 @@ The importer reads SQLite in read-only mode, is safe to rerun, stores source row
 - Flight cancellation restores a used ticket and starts a fresh standard-ticket expiry window. Marking a flight `Ended` clocks out its open shifts and accrues payroll.
 - BA Miles can only be redeemed for profile badges. Existing Miles Shop ticket offers are removed by migration `20270106_badge_only_shop_and_owner_preview.sql`; the purchase RPC and Tier 4 settings RPC also reject non-badge rewards.
 - The signed-in account linked to Discord ID `962017050174324816` gets a dedicated Owner Preview tab at `/staff/`. Its member selector shows profile and Employee Hub data, including current roles, badges, passes, inventory, payroll, licenses, shifts, and available hosted/assigned flight manifests. Owner access is verified in Supabase against the authenticated user record; the preview has no write actions and does not grant general table access.
+- The same designated owner account sees **Owner Tools** after applying `20270113_owner_data_management.sql` and `20270114_discord_scheduled_events.sql`. It supports permanent per-record removal for flights, logs, member/economy data, employee records, unused ranks, and allowlisted settings; it does not offer a whole-database wipe or delete Supabase Auth users, owner access, or its append-only deletion trail. Deleting a flight restores tickets for still-booked passengers and queues its Discord event for cleanup. Deleting a member profile does not delete the Auth login or remove Discord roles; those must be handled separately. Every deletion requires a reason and a separate confirmation password. Deploy `supabase/functions/owner-delete-record` and set `OWNER_CONFIRMATION_PASSWORD` as a Supabase Edge Function secret (Dashboard → Edge Functions → Secrets); never add the password to the repository or website configuration. The Edge Function fails closed until that secret is configured.
 - Robux payouts are tracked as receipts; this portal does not perform Roblox purchases or real-money payments.
 

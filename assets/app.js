@@ -187,6 +187,18 @@ async function refreshHeader() {
   const staffLink = qs("#staff-link");
   if (employeeLink) employeeLink.hidden = !employee;
   if (staffLink) staffLink.hidden = !staff && ownerResult.data !== true;
+  let ownerLink = qs("#owner-link");
+  if (ownerResult.data === true) {
+    if (!ownerLink) {
+      ownerLink = document.createElement("a");
+      ownerLink.id = "owner-link";
+      ownerLink.href = `${siteBase}owner/`;
+      ownerLink.textContent = "Owner Tools";
+      qs(".nav")?.insertBefore(ownerLink, login);
+    }
+  } else {
+    ownerLink?.remove();
+  }
   if (profile && !profile.roblox_username && !window.location.pathname.includes("/profile/")) {
     let prompt = qs("#roblox-prompt");
     if (!prompt) {

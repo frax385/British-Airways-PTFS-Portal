@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -38,8 +38,10 @@ bot = commands.Bot(
     application_id=int(os.environ["DISCORD_APPLICATION_ID"]),
 )
 flight_sync_lock = asyncio.Lock()
+flight_event_cleanup_lock = asyncio.Lock()
 aircraft_license_sync_lock = asyncio.Lock()
 unmanaged_role_failures_cleared = False
+FLIGHT_EVENT_START_BUFFER = timedelta(minutes=2)
 AIRCRAFT_LICENSES = (
     "A-350 License",
     "A-320 License",
@@ -247,6 +249,46 @@ def parse_departure(date_text, time_text):
         raise ValueError("Use a supported date (YYYY-MM-DD or DD/MM/YYYY) and time (24-hour HH:MM or 12-hour AM/PM).")
     zone = ZoneInfo(os.getenv("FLIGHT_TIMEZONE", "Europe/London"))
     return datetime.combine(parsed_date, parsed_time, tzinfo=zone).isoformat()
+
+
+def parse_event_start(flight):
+    zone = ZoneInfo(os.getenv("FLIGHT_TIMEZONE", "Europe/London"))
+    departure = None
+    departure_text = str(flight.get("departure_at") or "").strip()
+    if departure_text:
+        try:
+            departure = datetime.fromisoformat(departure_text.replace("Z", "+00:00"))
+            if departure.tzinfo is None:
+                departure = departure.replace(tzinfo=zone)
+            departure = departure.astimezone(zone)
+        except ValueError:
+            departure = None
+
+    boarding = str(flight.get("boarding_begins") or "").strip()
+    if boarding:
+        try:
+            start = datetime.fromisoformat(boarding.replace("Z", "+00:00"))
+            if start.tzinfo is None:
+                start = start.replace(tzinfo=zone)
+            return start.astimezone(zone)
+        except ValueError:
+            for pattern in ("%H:%M", "%I:%M %p"):
+                try:
+                    boarding_time = datetime.strptime(boarding, pattern).time()
+                    if departure is not None:
+                        return datetime.combine(departure.date(), boarding_time, tzinfo=zone)
+                    for date_pattern in ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%d %B %Y", "%d %b %Y"):
+                        try:
+                            flight_date = datetime.strptime(str(flight.get("flight_date") or "").strip(), date_pattern).date()
+                            return datetime.combine(flight_date, boarding_time, tzinfo=zone)
+                        except ValueError:
+                            pass
+                    break
+                except ValueError:
+                    pass
+    if departure is None:
+        raise ValueError(f"Flight {flight.get('id')} has no valid scheduled departure time.")
+    return departure
 
 
 async def get_role_map():
@@ -636,7 +678,7 @@ def build_flight_embed(flight, booked_count=0):
 async def get_flight(flight_id):
     rows = await execute(
         supabase.table("flights")
-        .select("id,flight_number,route_code,origin,destination,aircraft,aircraft_arrival_time,escorts,pilots,atc,ground_ops,cabin_crew,coast_guards,airport_workers,required_license,departure_at,flight_date,display_time,gate,boarding_begins,boarding_ends,status,passenger_capacity,class_availability,host_info,discord_guild_id,discord_channel_id,discord_message_id")
+        .select("id,flight_number,route_code,origin,destination,aircraft,aircraft_arrival_time,escorts,pilots,atc,ground_ops,cabin_crew,coast_guards,airport_workers,required_license,departure_at,flight_date,display_time,gate,boarding_begins,boarding_ends,status,passenger_capacity,class_availability,host_info,discord_guild_id,discord_channel_id,discord_message_id,discord_event_id")
         .eq("id", flight_id)
         .limit(1)
     )
@@ -660,11 +702,97 @@ async def flight_channel(flight):
     return channel
 
 
+async def sync_flight_event(flight):
+    guild = bot.get_guild(guild_id)
+    if guild is None:
+        guild = await bot.fetch_guild(guild_id)
+
+    event = None
+    event_id = flight.get("discord_event_id")
+    if event_id:
+        try:
+            event = await guild.fetch_scheduled_event(int(event_id))
+        except discord.NotFound:
+            event = None
+
+    status = str(flight.get("status") or "").casefold()
+    terminal_status = None
+    if status == "canceled":
+        terminal_status = discord.EventStatus.canceled
+    elif status == "ended":
+        terminal_status = discord.EventStatus.completed
+
+    if terminal_status is not None:
+        if event is not None:
+            await event.edit(status=terminal_status)
+        return
+
+    channel_id = os.getenv("DISCORD_FLIGHT_EVENT_CHANNEL_ID")
+    if not channel_id:
+        raise RuntimeError("DISCORD_FLIGHT_EVENT_CHANNEL_ID must be configured.")
+    channel = bot.get_channel(int(channel_id))
+    if channel is None:
+        channel = await bot.fetch_channel(int(channel_id))
+    if channel.guild.id != guild.id or not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
+        raise RuntimeError("DISCORD_FLIGHT_EVENT_CHANNEL_ID must identify a voice or stage channel in DISCORD_GUILD_ID.")
+
+    planned_start_time = parse_event_start(flight)
+    now = datetime.now(timezone.utc)
+    start_time = None
+    end_time = None
+    if planned_start_time > now:
+        start_time = planned_start_time
+        end_time = start_time + timedelta(minutes=120)
+    elif event is None:
+        start_time = now + FLIGHT_EVENT_START_BUFFER
+        end_time = start_time + timedelta(minutes=120)
+        log.info(
+            "Flight %s boarding start %s has passed; scheduling its Discord event for %s.",
+            flight.get("id"),
+            planned_start_time.isoformat(),
+            start_time.isoformat(),
+        )
+    route = flight.get("route_code") or f"{flight.get('origin') or '—'} → {flight.get('destination') or '—'}"
+    title = clip(f"{flight.get('flight_number') or 'Flight'} · {route}", 100)
+    description = clip(
+        f"{flight.get('flight_number') or 'Flight'} · {route}. "
+        f"Planned boarding/event start: {planned_start_time.isoformat()}. "
+        f"Scheduled departure: {flight.get('display_time') or planned_start_time.isoformat()}.",
+        1000,
+    )
+
+    if event is not None:
+        updates = {"name": title, "description": description, "channel": channel}
+        if start_time is not None:
+            updates.update({"start_time": start_time, "end_time": end_time})
+        await event.edit(**updates)
+    else:
+        event = await guild.create_scheduled_event(
+            name=title,
+            description=description,
+            channel=channel,
+            start_time=start_time,
+            end_time=end_time,
+            entity_type=discord.EntityType.voice,
+            privacy_level=discord.PrivacyLevel.guild_only,
+        )
+        saved_flight = await execute(
+            supabase.table("flights")
+            .update({"discord_event_id": str(event.id)})
+            .eq("id", flight["id"])
+            .select("id")
+        )
+        if not saved_flight:
+            await event.delete()
+            raise RuntimeError("The flight was deleted before its Discord event could be linked.")
+
+
 async def sync_flight_message(flight_id):
     flight = await get_flight(flight_id)
     bookings = await execute(
         supabase.table("bookings").select("id").eq("flight_id", flight_id).eq("status", "Booked")
     )
+    await sync_flight_event(flight)
     channel = await flight_channel(flight)
     embed = build_flight_embed(flight, len(bookings))
     message = None
@@ -734,6 +862,82 @@ async def drain_flight_queue():
                 )
 
 
+async def drain_flight_event_cleanup_queue():
+    async with flight_event_cleanup_lock:
+        stale_before = datetime.utcnow().replace(microsecond=0).isoformat() + "+00:00"
+        await execute(
+            supabase.table("flight_event_cleanup_queue")
+            .update({"status": "pending", "processing_at": None})
+            .eq("status", "processing")
+            .lt("processing_at", stale_before)
+        )
+        jobs = await execute(
+            supabase.table("flight_event_cleanup_queue")
+            .select("id,discord_event_id,attempts")
+            .eq("status", "pending")
+            .order("id")
+            .limit(25)
+        )
+        for job in jobs or []:
+            claimed = await execute(
+                supabase.table("flight_event_cleanup_queue")
+                .update(
+                    {
+                        "status": "processing",
+                        "processing_at": datetime.utcnow().isoformat(),
+                        "attempts": job["attempts"] + 1,
+                    }
+                )
+                .eq("id", job["id"])
+                .eq("status", "pending")
+                .select("id")
+            )
+            if not claimed:
+                continue
+            try:
+                event_id = job.get("discord_event_id")
+                if not event_id:
+                    raise ValueError("Flight-event cleanup job has no Discord event ID.")
+                guild = bot.get_guild(guild_id)
+                if guild is None:
+                    guild = await bot.fetch_guild(guild_id)
+                try:
+                    event = await guild.fetch_scheduled_event(int(event_id))
+                except discord.NotFound:
+                    event = None
+                if event is not None:
+                    try:
+                        await event.delete()
+                    except discord.NotFound:
+                        pass
+                await execute(
+                    supabase.table("flight_event_cleanup_queue")
+                    .update(
+                        {
+                            "status": "done",
+                            "processing_at": None,
+                            "processed_at": datetime.utcnow().isoformat(),
+                            "error_message": None,
+                        }
+                    )
+                    .eq("id", job["id"])
+                )
+            except Exception as error:
+                final = int(job["attempts"]) + 1 >= 5
+                log.exception("Flight-event cleanup job %s failed", job["id"])
+                await execute(
+                    supabase.table("flight_event_cleanup_queue")
+                    .update(
+                        {
+                            "status": "failed" if final else "pending",
+                            "processing_at": None,
+                            "error_message": str(error)[:1000],
+                        }
+                    )
+                    .eq("id", job["id"])
+                )
+
+
 async def write_heartbeat():
     await execute(
         supabase.table("bot_heartbeats").upsert(
@@ -756,6 +960,7 @@ async def poll_queues():
         ("expired-ticket-role", lambda: rpc("bot_reconcile_expired_ticket_roles", {})),
         ("role", drain_role_queue),
         ("flight", drain_flight_queue),
+        ("flight-event-cleanup", drain_flight_event_cleanup_queue),
     ):
         try:
             await operation()
@@ -1095,4 +1300,5 @@ async def on_app_command_error(interaction: discord.Interaction, error: app_comm
         await interaction.response.send_message(message, ephemeral=True)
 
 
-bot.run(os.environ["DISCORD_BOT_TOKEN"])
+if __name__ == "__main__":
+    bot.run(os.environ["DISCORD_BOT_TOKEN"])

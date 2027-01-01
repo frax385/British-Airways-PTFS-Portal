@@ -1,0 +1,34 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Owner Tools · British Airways PTFS</title><link rel="stylesheet" href="../assets/site.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script><script src="../assets/config.js" defer></script><script src="../assets/app.js" defer></script><script src="../assets/owner.js" defer></script>
+</head><body>
+<header class="topbar"><div class="topbar-inner"><a class="brand" href="../">British Airways PTFS</a><nav class="nav"><a href="../">Flights</a><a href="../apply/">Apply</a><a id="employee-link" href="../dashboard/" hidden>Employee Hub</a><a id="staff-link" href="../staff/" hidden>Staff Panel</a><button id="login-button" class="login-button">Login with Discord</button></nav></div></header>
+<main><p id="global-message" class="notice" role="status"></p><p class="eyebrow">Restricted controls</p><h1>Owner Data Management</h1><p class="subheading">Delete individual records with a required reason and owner password. Bulk wipes, Supabase Auth accounts, owner access, and the protected deletion trail are not deletable here.</p>
+<section id="owner-access" class="stack" hidden>
+  <article class="card stack">
+    <div><p class="eyebrow">Permanent deletion</p><h2>Records</h2><p class="muted">Deleting a flight removes its bookings, crew assignments, menu orders, and flight reward records. Still-booked passengers receive their class ticket back with a fresh expiry; its Discord event is queued for removal. Linked shift history is retained with the flight reference removed.</p></div>
+    <div class="form-grid owner-record-filters">
+      <div class="field"><label for="owner-category">Record category</label><select id="owner-category">
+        <option value="flights">Flights</option><option value="audit_logs">Audit logs</option><option value="members">Member data &amp; economy</option>
+        <option value="employee">Employee records</option><option value="ranks">Ranks</option><option value="system_settings">System settings</option>
+      </select></div>
+      <div class="field"><label for="owner-search">Filter records</label><input id="owner-search" type="search" placeholder="Search listed records"></div>
+    </div>
+    <p class="owner-delete-warning">Each deletion requires a reason and your separately configured owner password. Audit-log deletions are permanent; only the separate deletion trail remains. Reassign members before deleting a rank; removing ranks or settings may disable features until they are recreated. Deleting a member profile does not delete its Supabase Auth login or remove that member's Discord roles; handle those separately.</p>
+    <div class="table-wrap"><table><thead><tr><th>Record</th><th>Details</th><th>Updated / created</th><th>Action</th></tr></thead><tbody id="owner-record-rows"><tr><td colspan="4">Loading records…</td></tr></tbody></table></div>
+    <button id="owner-record-more" class="button" type="button" hidden>Load more</button>
+  </article>
+  <article class="card stack"><div><p class="eyebrow">Protected history</p><h2>Deletion trail</h2><p class="muted">This trail is append-only and cannot be removed through the portal.</p></div>
+    <div class="table-wrap"><table><thead><tr><th>When</th><th>Owner</th><th>Record</th><th>Reason</th></tr></thead><tbody id="owner-deletion-history"><tr><td colspan="4">Loading history…</td></tr></tbody></table></div>
+  </article>
+</section>
+<dialog id="owner-delete-dialog" class="owner-delete-dialog" aria-labelledby="owner-delete-title">
+  <form id="owner-delete-form" class="stack">
+    <h2 id="owner-delete-title">Confirm permanent deletion</h2><p id="owner-delete-summary" class="muted"></p>
+    <div class="field"><label for="owner-delete-reason">Reason (required)</label><textarea id="owner-delete-reason" maxlength="300" required></textarea></div>
+    <div class="field"><label for="owner-delete-password">Owner confirmation password</label><input id="owner-delete-password" type="password" autocomplete="off" required></div>
+    <div class="table-actions"><button id="owner-delete-cancel" class="button" type="button">Cancel</button><button id="owner-delete-confirm" class="button danger" type="submit">Delete permanently</button></div>
+  </form>
+</dialog>
+</main></body></html>
