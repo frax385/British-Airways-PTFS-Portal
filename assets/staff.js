@@ -144,11 +144,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     return;
   }
   const isOwner = ownerResult.data === true;
-  if (isOwner) {
-    const previewSection = qs("#owner-preview");
+  async function renderOwnerPreview() {
+    if (!isOwner) return;
+    output.innerHTML = `<article class="card stack"><div><p class="eyebrow">Owner access</p><h2>Read-only member preview</h2><p class="muted">Preview a member's profile and Employee Hub. No actions are available in this view.</p></div>
+      <div class="field"><label for="owner-preview-member">Member</label><select id="owner-preview-member"></select></div></article>
+      <div id="owner-preview-content" class="stack" aria-live="polite"></div>`;
     const previewContent = qs("#owner-preview-content");
     const memberSelect = qs("#owner-preview-member");
-    previewSection.hidden = false;
     const { data: members, error: membersError } = await db.rpc("get_owner_preview_members");
     if (membersError) {
       previewContent.innerHTML = `<article class="card empty-state">${escapeHtml(membersError.message)}</article>`;
@@ -221,18 +223,16 @@ document.addEventListener("DOMContentLoaded", async () => {
     output.innerHTML = '<div class="card empty-state"><strong>No staff tools available</strong>Your current account does not hold a staff tier.</div>';
     return;
   }
-  if (!tier) {
-    qs("#tier-label").textContent = "Owner-only, read-only member preview";
-    output.innerHTML = '<div class="card empty-state"><strong>Preview only</strong>Your account has no staff tier, so no staff actions are available.</div>';
-    return;
-  }
-  qs("#tier-label").textContent = `Access tier ${tier} · actions are checked again by Supabase`;
+  qs("#tier-label").textContent = tier
+    ? `Access tier ${tier} · actions are checked again by Supabase`
+    : "Owner-only, read-only member preview";
   const tabs = [
     { key: "flights", label: "Flight Hosts", tier: 1 },
     { key: "applications", label: "HR & Applications", tier: 2 },
     { key: "employees", label: "Employee Management", tier: 3 },
     { key: "settings", label: "Full Admin", tier: 4 }
   ].filter(tab => tier >= tab.tier);
+  if (isOwner) tabs.push({ key: "owner-preview", label: "Owner Preview" });
   qs("#staff-tabs").innerHTML = tabs.map((tab, index) => `<button class="button${index === 0 ? " active" : ""}" data-tab="${tab.key}">${tab.label}</button>`).join("");
   qs("#staff-tabs").addEventListener("click", event => {
     const button = event.target.closest("[data-tab]");
@@ -266,6 +266,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   async function render(tab) {
     qs("#staff-tabs").querySelectorAll("button").forEach(button => button.classList.toggle("active", button.dataset.tab === tab));
     qs("#staff-message").textContent = "";
+    if (tab === "owner-preview") return renderOwnerPreview();
     if (tab === "flights") return renderFlights();
     if (tab === "applications") return renderApplications();
     if (tab === "employees") return renderEmployees();

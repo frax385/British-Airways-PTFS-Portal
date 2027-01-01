@@ -114,7 +114,6 @@ p { margin: 0 0 12px; }
   background: var(--surface);
   box-shadow: var(--shadow);
 }
-#owner-preview[hidden] { display: none; }
 .preview-readonly-banner { display: flex; flex-wrap: wrap; gap: 6px 12px; padding: 13px 16px; border: 1px solid #d6e5ef; border-left: 3px solid var(--red); border-radius: 10px; background: #f8fbfe; color: #334155; }
 .preview-readonly-banner strong { color: var(--blue); }
 .preview-profile-heading { display: flex; align-items: center; gap: 14px; }
