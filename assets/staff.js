@@ -244,7 +244,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     { key: "flights", label: "Flight Hosts", tier: 1 },
     { key: "applications", label: "HR & Applications", tier: 2 },
     { key: "employees", label: "Employee Management", tier: 3 },
-    { key: "settings", label: "Full Admin", tier: 4 }
+    { key: "settings", label: "Full Admin", tier: 4 },
+    { key: "staff-access", label: "Staff Access", tier: 4 }
   ].filter(tab => tier >= tab.tier);
   if (isOwner) tabs.push({ key: "owner-preview", label: "Owner Preview" });
   qs("#staff-tabs").innerHTML = tabs.map((tab, index) => `<button class="button${index === 0 ? " active" : ""}" data-tab="${tab.key}">${tab.label}</button>`).join("");
@@ -285,6 +286,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (tab === "applications") return renderApplications();
     if (tab === "employees") return renderEmployees();
     if (tab === "settings") return renderSettings();
+    if (tab === "staff-access") return renderStaffAccess();
   }
   async function renderFlights() {
     const flightClasses = ["Economy", "Premium Economy", "Business", "First Class"];
@@ -623,6 +625,73 @@ document.addEventListener("DOMContentLoaded", async () => {
       const {error:e}=await db.rpc("adjust_clock_session",{session_id:button.dataset.adjustShift,new_clocked_in_at:startTime.toISOString(),new_clocked_out_at:endTime?endTime.toISOString():null,reason});
       if(e)return fail(e);success("Shift times updated.");renderEmployees();
     });
+  }
+  async function renderStaffAccess() {
+    const [{data:members,error:membersError},{data:roleRows,error:rolesError}] = await Promise.all([
+      db.from("users").select("id,discord_display_name,roblox_username").order("discord_display_name"),
+      db.from("user_roles").select("user_id,app_roles(role_key,display_name,staff_tier)")
+    ]);
+    if(membersError || rolesError)return fail(membersError || rolesError);
+    const editableMembers = members.filter(member => member.id !== session.user.id);
+    const currentTiers = new Map();
+    for (const row of roleRows || []) {
+      const currentTier = Number(row.app_roles?.staff_tier || 0);
+      if (currentTier > Number(currentTiers.get(row.user_id) || 0)) currentTiers.set(row.user_id, currentTier);
+    }
+    const tierLabels = {
+      0: "No Staff Panel access",
+      1: "Tier 1 - Flight Host",
+      2: "Tier 2 - HR / Applications",
+      3: "Tier 3 - Employee Management",
+      4: "Tier 4 - Full Admin"
+    };
+    const memberOptions = editableMembers.map(member => {
+      const name = member.roblox_username || member.discord_display_name || member.id;
+      return `<option value="${escapeHtml(member.id)}">${escapeHtml(name)}</option>`;
+    }).join("");
+    output.innerHTML = `<article class="card stack"><div><p class="eyebrow">Per-member permissions</p><h2>Staff Access</h2>
+      <p class="muted">Choose one maximum portal staff tier for a member. Higher tiers include all lower-tier tools. The generic Discord Staff role alone does not grant panel access. Employee and Discord roles are left unchanged.</p></div>
+      ${editableMembers.length ? `<div class="form-grid">
+        <div class="field"><label for="staff-access-member">Member</label><select id="staff-access-member">${memberOptions}</select></div>
+        <div class="field"><label for="staff-access-tier">Portal access tier</label><select id="staff-access-tier">
+          ${Object.entries(tierLabels).map(([value,label]) => `<option value="${value}">${escapeHtml(label)}</option>`).join("")}
+        </select></div>
+        <div class="field"><label for="staff-access-reason">Reason for change</label><input id="staff-access-reason" maxlength="300" required></div>
+      </div>
+      <p id="staff-access-current" class="muted"></p>
+      <button id="save-staff-access" class="button primary">Save member access</button>`
+      : '<div class="empty-state">No other portal members are available to manage.</div>'}</article>`;
+    if (!editableMembers.length) return;
+    const memberSelect = qs("#staff-access-member");
+    const tierSelect = qs("#staff-access-tier");
+    const updateCurrentTier = () => {
+      const currentTier = Number(currentTiers.get(memberSelect.value) || 0);
+      tierSelect.value = String(currentTier);
+      qs("#staff-access-current").textContent = `Current access: ${tierLabels[currentTier]}.`;
+    };
+    memberSelect.addEventListener("change", updateCurrentTier);
+    updateCurrentTier();
+    qs("#save-staff-access").onclick = async () => {
+      const targetUser = memberSelect.value;
+      const targetTier = Number(tierSelect.value);
+      const reason = qs("#staff-access-reason").value.trim();
+      if (!targetUser) return showMessage(qs("#staff-message"), "Choose a member.", true);
+      if (!reason) return showMessage(qs("#staff-message"), "Reason is required.", true);
+      const member = editableMembers.find(item => item.id === targetUser);
+      const name = member?.roblox_username || member?.discord_display_name || "this member";
+      if (!window.confirm(`Set ${name} to ${tierLabels[targetTier]}? Their existing portal staff-tier role will be replaced.`)) return;
+      const button = qs("#save-staff-access");
+      button.disabled = true;
+      const {error: accessError} = await db.rpc("set_member_staff_tier", {
+        target_user: targetUser,
+        target_tier: targetTier,
+        reason
+      });
+      button.disabled = false;
+      if (accessError) return fail(accessError);
+      success(`${name}'s portal staff access is now ${tierLabels[targetTier]}.`);
+      render("staff-access");
+    };
   }
   async function renderSettings() {
     const [{data:settings,error}, {data:flights,error:flightError}, {data:healthRows,error:healthError}, {data:walletUsers,error:walletUsersError}] = await Promise.all([
