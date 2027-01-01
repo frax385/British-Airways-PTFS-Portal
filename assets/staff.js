@@ -1,5 +1,19 @@
 document.addEventListener("DOMContentLoaded", async () => {
   const { db, qs, escapeHtml, showMessage, getSession, hasTier, QUESTIONS, SHARED_APPLICATION_REQUIREMENTS } = window.BA;
+  const aircraftLicenseOptions = [
+    "A-350 License",
+    "A-320 License",
+    "A-380 License",
+    "B-747 License",
+    "B-787 License",
+    "B-777 License",
+    "ATR-72 License",
+    "DHC-6 License",
+    "Concorde License"
+  ];
+  const renderAircraftLicenseOptions = () => aircraftLicenseOptions
+    .map(license => `<option value="${escapeHtml(license)}">${escapeHtml(license)}</option>`)
+    .join("");
   const demoMode = new URLSearchParams(window.location.search).get("demo") === "1"
     && ["localhost", "127.0.0.1", "::1"].includes(window.location.hostname);
   if (demoMode) {
@@ -323,7 +337,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       <p class="field-help" id="${prefix}-crew-help">Check everyone assigned to each department. Pilots must have the selected aircraft license; other departments can be left empty.</p>`;
     output.innerHTML = `<article class="card stack"><div><p class="eyebrow">Flight operations</p><h2>Schedule a flight</h2><p class="muted">Assign employees by department. At least one pilot with the matching aircraft license is required; all other roles are optional.</p></div>
       <div class="form-grid"><div class="field"><label for="new-number">Flight number</label><input id="new-number" required></div><div class="field"><label for="new-route-code">Route code</label><input id="new-route-code" placeholder="BA204 / CC-R004"></div>
-      <div class="field"><label for="new-aircraft">Plane / aircraft</label><input id="new-aircraft" required></div><div class="field"><label for="new-license">Required aircraft license</label><input id="new-license" required></div>
+      <div class="field"><label for="new-aircraft">Plane / aircraft</label><input id="new-aircraft" required></div><div class="field"><label for="new-license">Required aircraft license</label><select id="new-license" required><option value="" selected disabled>Choose a license</option>${renderAircraftLicenseOptions()}</select></div>
       <div class="field"><label for="new-origin">From / origin</label><input id="new-origin" required></div><div class="field"><label for="new-destination">To / destination</label><input id="new-destination" required></div>
       <div class="field"><label for="new-date">Departure date</label><input id="new-date" type="date" required></div><div class="field"><label for="new-time">Departure time</label><input id="new-time" type="time" required></div>
       <div class="field"><label for="new-arrival">Plane arrival time</label><input id="new-arrival" type="time"><small>Aircraft arrival / positioning time</small></div><div class="field"><label for="new-capacity">Passenger capacity</label><input id="new-capacity" type="number" value="15" min="1" max="15" required><small>Maximum 15 passengers; the server has 20 total slots.</small></div>
@@ -563,7 +577,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const flaggedShifts = new Set(shiftReview.data.filter(item=>item.over_safety_cap).map(item=>item.session_id));
     output.innerHTML = `<article class="card table-wrap"><h2>Employee roster & pay</h2><table><thead><tr><th>Employee</th><th>Rank</th><th>Custom Robux/hr</th><th>Owed</th><th>Action</th></tr></thead><tbody>${users.data.map(user => `<tr data-user="${user.id}"><td><strong>${escapeHtml(user.roblox_username || user.discord_display_name || user.id)}</strong></td><td><select data-rank aria-label="Rank for ${escapeHtml(user.discord_display_name || user.id)}"><option value="" ${user.rank_id ? "" : "selected"}>No rank</option>${ranks.data.map(rank=>`<option value="${rank.id}" ${rank.id===user.rank_id?"selected":""}>${escapeHtml(rank.display_name)}</option>`).join("")}</select></td><td><input data-rate class="compact-input numeric" type="number" min="0" step="0.01" value="${user.custom_robux_rate ?? ""}" placeholder="Rank default" aria-label="Custom Robux per hour"></td><td class="numeric"><strong>${Number(user.robux_owed).toLocaleString()}</strong></td><td><div class="table-actions"><button class="button" data-save-employee>Save</button><button class="button primary" data-paid>Mark Paid</button></div></td></tr>`).join("") || '<tr><td colspan="5"><div class="empty-state">No employee records found.</div></td></tr>'}</tbody></table></article>
       <article class="card"><p class="eyebrow">Fleet clearances</p><h2>Aircraft licenses</h2><div class="license-roster">${licenses.data.map(item=>`<div class="license-roster-row"><span>${escapeHtml(employeeNames.get(item.user_id) || "Employee")}</span><span class="license-chip">${escapeHtml(item.aircraft)}</span><button class="button" data-remove-license="${item.id}">Remove</button></div>`).join("")||'<p class="empty-state">No aircraft licenses have been assigned.</p>'}</div>
-      <div class="form-grid license-form"><select id="license-user" aria-label="Choose employee">${users.data.map(u=>`<option value="${u.id}">${escapeHtml(u.roblox_username||u.discord_display_name||u.id)}</option>`).join("")}</select><input id="license-aircraft" placeholder="Aircraft name" aria-label="Aircraft name"><input id="license-reason" placeholder="Required reason" aria-label="Reason"><button class="button primary" id="add-license">Add license</button></div></article>
+      <div class="form-grid license-form"><select id="license-user" aria-label="Choose employee">${users.data.map(u=>`<option value="${u.id}">${escapeHtml(u.roblox_username||u.discord_display_name||u.id)}</option>`).join("")}</select><select id="license-aircraft" aria-label="Aircraft license" required><option value="" selected disabled>Choose a license</option>${renderAircraftLicenseOptions()}</select><input id="license-reason" placeholder="Required reason" aria-label="Reason"><button class="button primary" id="add-license">Add license</button></div></article>
       <article class="card"><div class="card-heading"><div><p class="eyebrow">Safety review</p><h2>Open shifts</h2></div><span class="pill">${openShifts.data.length} open</span></div>${openShifts.data.map(item=>`<div class="shift-review-row">${flaggedShifts.has(item.id)?'<span class="badge status-urgent">Over safety cap</span> ':''}<span><strong>${escapeHtml(employeeNames.get(item.user_id) || item.user_id)}</strong><small>${escapeHtml(item.flights?.flight_number||"Shift")} · Since ${new Date(item.clocked_in_at).toLocaleString()}</small></span><button class="button" data-adjust-shift="${item.id}">Adjust times</button></div>`).join("")||'<div class="empty-state">No open shifts to review.</div>'}</article>
       <article class="card"><p class="eyebrow">Recent activity</p><h2>Shift history</h2>${shifts.data.map(item=>`<div class="shift-review-row"><span><strong>${escapeHtml(employeeNames.get(item.user_id) || item.user_id)}</strong><small>${escapeHtml(item.flights?.flight_number||"Shift")} · ${new Date(item.clocked_in_at).toLocaleString()} → ${item.clocked_out_at?new Date(item.clocked_out_at).toLocaleString():"Open"}</small></span><button class="button" data-adjust-shift="${item.id}">Edit times</button></div>`).join("")||'<div class="empty-state">No shifts recorded.</div>'}</article>
       `;
@@ -585,7 +599,9 @@ document.addEventListener("DOMContentLoaded", async () => {
       if(e)return fail(e);success("Payout receipt logged.");renderEmployees();
     });
     qs("#add-license").onclick=async()=>{
-      const {error:e}=await db.rpc("manage_employee",{target_user:qs("#license-user").value,action_name:"add_license",value:qs("#license-aircraft").value.trim(),reason:qs("#license-reason").value.trim()});
+      const license=qs("#license-aircraft").value;
+      if(!license)return showMessage(qs("#staff-message"),"Choose an aircraft license.",true);
+      const {error:e}=await db.rpc("manage_employee",{target_user:qs("#license-user").value,action_name:"add_license",value:license,reason:qs("#license-reason").value.trim()});
       if(e)return fail(e);success("License added.");renderEmployees();
     };
     output.querySelectorAll("[data-remove-license]").forEach(button=>button.onclick=async()=>{
