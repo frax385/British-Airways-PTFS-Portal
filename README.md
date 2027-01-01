@@ -15,7 +15,7 @@ The in-flight menu is available from a boarding pass while its flight is marked 
 ## 1. Supabase setup
 
 1. Create a Supabase project and run `supabase/schema.sql` once in **SQL Editor**.
-   Existing projects should also run each new script in `supabase/migrations/` once. The wallet-adjustment feature requires `20261230_admin_adjust_wallet.sql`; post-flight rewards require `20261230_postflight_wallet_rewards.sql`; safe Discord role reconciliation requires `20261231_safe_discord_role_sync.sql`, followed by `20261231_employee_only_role_sync_and_audit_names.sql`, `20270101_tiered_memberships_and_refunds.sql`, `20270102_inflight_menu_ordering.sql`, `20270103_passenger_capacity_limit.sql`, `20270104_passenger_miles_and_badges.sql`, `20270105_rebalance_passenger_miles.sql`, and `20270106_badge_only_shop_and_owner_preview.sql`.
+   Existing projects should also run each new script in `supabase/migrations/` once. The wallet-adjustment feature requires `20261230_admin_adjust_wallet.sql`; post-flight rewards require `20261230_postflight_wallet_rewards.sql`; safe Discord role reconciliation requires `20261231_safe_discord_role_sync.sql`, followed by `20261231_employee_only_role_sync_and_audit_names.sql`, `20270101_tiered_memberships_and_refunds.sql`, `20270102_inflight_menu_ordering.sql`, `20270103_passenger_capacity_limit.sql`, `20270104_passenger_miles_and_badges.sql`, `20270105_rebalance_passenger_miles.sql`, `20270106_badge_only_shop_and_owner_preview.sql`, and `20270107_fix_system_setting_save.sql`.
 2. In **Authentication → Providers → Discord**, enable Discord and enter the Discord OAuth application client ID and secret. In the Discord Developer Portal, add the Supabase callback URL:
 
    `https://<SUPABASE_PROJECT_REF>.supabase.co/auth/v1/callback`

@@ -2026,7 +2026,7 @@ begin
     raise exception 'Unknown system setting';
   end if;
   perform set_config('app.reason',reason,true);
-  update public.system_settings set setting_value=set_system_setting.setting_value,updated_by=auth.uid(),updated_at=now()
+  update public.system_settings set setting_value=$2,updated_by=auth.uid(),updated_at=now()
     where setting_key=setting_name;
   if not found then raise exception 'Setting not found'; end if;
 end;
