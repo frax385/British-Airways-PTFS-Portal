@@ -777,7 +777,7 @@ async def sync_flight_event(flight):
         updates = {"name": title, "description": description, "channel": channel}
         if start_time is not None:
             updates.update({"start_time": start_time, "end_time": end_time})
-        if event.image is None:
+        if event.cover_image is None:
             updates["image"] = FLIGHT_EVENT_COVER
         await event.edit(**updates)
     else:
