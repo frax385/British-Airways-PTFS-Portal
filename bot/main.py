@@ -42,6 +42,7 @@ flight_event_cleanup_lock = asyncio.Lock()
 aircraft_license_sync_lock = asyncio.Lock()
 unmanaged_role_failures_cleared = False
 FLIGHT_EVENT_START_BUFFER = timedelta(minutes=2)
+FLIGHT_EVENT_COVER = Path(__file__).with_name("assets").joinpath("flight_event_cover.png").read_bytes()
 AIRCRAFT_LICENSES = (
     "A-350 License",
     "A-320 License",
@@ -765,6 +766,8 @@ async def sync_flight_event(flight):
         updates = {"name": title, "description": description, "channel": channel}
         if start_time is not None:
             updates.update({"start_time": start_time, "end_time": end_time})
+        if event.image is None:
+            updates["image"] = FLIGHT_EVENT_COVER
         await event.edit(**updates)
     else:
         event = await guild.create_scheduled_event(
@@ -775,6 +778,7 @@ async def sync_flight_event(flight):
             end_time=end_time,
             entity_type=discord.EntityType.voice,
             privacy_level=discord.PrivacyLevel.guild_only,
+            image=FLIGHT_EVENT_COVER,
         )
         saved_flight = await execute(
             supabase.table("flights")
