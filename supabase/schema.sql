@@ -128,7 +128,8 @@ create table public.bot_heartbeats (
   heartbeat_at timestamptz not null,
   discord_guild_id text not null,
   discord_connected boolean not null default false,
-  poll_interval_seconds integer not null check (poll_interval_seconds >= 5)
+  poll_interval_seconds integer not null check (poll_interval_seconds >= 5),
+  aircraft_license_sync_completed boolean not null default false
 );
 
 create table public.flycorex_migration_archive (
@@ -456,6 +457,27 @@ create table public.aircraft_licenses (
   granted_at timestamptz not null default now(),
   unique (user_id, aircraft)
 );
+
+create or replace function public.enqueue_aircraft_license_role_sync()
+returns trigger language plpgsql security definer set search_path = public
+as $$
+begin
+  if coalesce(current_setting('app.role_sync_source', true), '') = 'discord_bot' then
+    if tg_op = 'DELETE' then return old; end if;
+    return new;
+  end if;
+  if tg_op = 'DELETE' then
+    insert into public.role_sync_queue(user_id,role_key,action)
+    values(old.user_id,'license:'||old.aircraft,'sync');
+    return old;
+  end if;
+  insert into public.role_sync_queue(user_id,role_key,action)
+  values(new.user_id,'license:'||new.aircraft,'sync');
+  return new;
+end;
+$$;
+create trigger aircraft_licenses_queue_role_sync after insert or delete on public.aircraft_licenses
+for each row execute function public.enqueue_aircraft_license_role_sync();
 
 create table public.bot_economy_cooldowns (
   discord_user_id text not null,
@@ -1592,12 +1614,20 @@ begin
     select role_key from public.app_roles where employee_role or membership_role
     union select 'rank:'||r.rank_key from public.ranks r
       join public.app_roles ar on ar.role_key=r.department_key where ar.employee_role
+    union select 'license:'||license_name from unnest(array[
+      'A-350 License','A-320 License','A-380 License','B-747 License','B-787 License',
+      'B-777 License','ATR-72 License','DHC-6 License','Concorde License'
+    ]::text[]) as licenses(license_name)
     union select jsonb_object_keys(setting_value) from public.system_settings where setting_key in ('discord_role_ids','discord_role_names')
   ) keys
   where keys.role_key in (
     select role_key from public.app_roles where employee_role or membership_role
     union select 'rank:'||r.rank_key from public.ranks r
       join public.app_roles ar on ar.role_key=r.department_key where ar.employee_role
+    union select 'license:'||license_name from unnest(array[
+      'A-350 License','A-320 License','A-380 License','B-747 License','B-787 License',
+      'B-777 License','ATR-72 License','DHC-6 License','Concorde License'
+    ]::text[]) as licenses(license_name)
   );
 end;
 $$;
@@ -1615,12 +1645,20 @@ begin
     select role_key from public.app_roles where employee_role or membership_role
     union select 'rank:'||r.rank_key from public.ranks r
       join public.app_roles ar on ar.role_key=r.department_key where ar.employee_role
+    union select 'license:'||license_name from unnest(array[
+      'A-350 License','A-320 License','A-380 License','B-747 License','B-787 License',
+      'B-777 License','ATR-72 License','DHC-6 License','Concorde License'
+    ]::text[]) as licenses(license_name)
     union select jsonb_object_keys(setting_value) from public.system_settings where setting_key in ('discord_role_ids','discord_role_names')
   ) keys
   where keys.role_key in (
     select role_key from public.app_roles where employee_role or membership_role
     union select 'rank:'||r.rank_key from public.ranks r
       join public.app_roles ar on ar.role_key=r.department_key where ar.employee_role
+    union select 'license:'||license_name from unnest(array[
+      'A-350 License','A-320 License','A-380 License','B-747 License','B-787 License',
+      'B-777 License','ATR-72 License','DHC-6 License','Concorde License'
+    ]::text[]) as licenses(license_name)
   );
 end;
 $$;
@@ -2043,6 +2081,12 @@ begin
     update public.users set rank_id=nullif(trim(coalesce(value,'')),'')::uuid where id=target_user;
     if not found then raise exception 'Employee not found'; end if;
   elsif action_name='add_license' then
+    if trim(coalesce(value,'')) not in (
+      'A-350 License','A-320 License','A-380 License','B-747 License','B-787 License',
+      'B-777 License','ATR-72 License','DHC-6 License','Concorde License'
+    ) then
+      raise exception 'Unknown aircraft license';
+    end if;
     insert into public.aircraft_licenses(user_id,aircraft,granted_by) values(target_user,trim(value),auth.uid())
     on conflict(user_id,aircraft) do nothing;
   elsif action_name='remove_license' then
@@ -2328,9 +2372,14 @@ begin
         select 1 from public.ranks r join public.app_roles ar on ar.role_key=r.department_key
         where ('rank:'||r.rank_key)=requested.role_key and ar.employee_role
       )
+      or requested.role_key=any(array[
+        'license:A-350 License','license:A-320 License','license:A-380 License',
+        'license:B-747 License','license:B-787 License','license:B-777 License',
+        'license:ATR-72 License','license:DHC-6 License','license:Concorde License'
+      ]::text[])
     )
   ) then
-    raise exception 'Only employee roles and employee ranks may be managed by Discord sync';
+    raise exception 'Only employee roles, employee ranks, and aircraft licenses may be managed by Discord sync';
   end if;
   if exists (
     select 1 from unnest(role_keys) requested(role_key)
@@ -2349,6 +2398,7 @@ begin
     raise exception 'Only employee ranks may be synchronized from Discord';
   end if;
   perform set_config('app.role_sync_source','discord_bot',true);
+  perform set_config('app.reason','Discord aircraft-license role sync',true);
   delete from public.user_roles where user_id=target
     and role_id in (
       select id from public.app_roles where role_key=any(managed_role_keys) and (employee_role or membership_role)
@@ -2362,6 +2412,19 @@ begin
     select target,id,'discord' from public.app_roles where role_key=key and (employee_role or membership_role)
     on conflict(user_id,role_id) do update set source='discord';
   end loop;
+  delete from public.aircraft_licenses al
+    where al.user_id=target
+      and ('license:'||al.aircraft)=any(managed_role_keys)
+      and not (('license:'||al.aircraft)=any(role_keys));
+  insert into public.aircraft_licenses(user_id,aircraft)
+    select target,substring(requested.role_key from 9)
+    from unnest(role_keys) requested(role_key)
+    where requested.role_key=any(array[
+      'license:A-350 License','license:A-320 License','license:A-380 License',
+      'license:B-747 License','license:B-787 License','license:B-777 License',
+      'license:ATR-72 License','license:DHC-6 License','license:Concorde License'
+    ]::text[])
+    on conflict(user_id,aircraft) do nothing;
   if rank_name is not null then
     update public.users
       set rank_id=(select id from public.ranks where rank_key=rank_name)

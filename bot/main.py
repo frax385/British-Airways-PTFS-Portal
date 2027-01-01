@@ -38,6 +38,19 @@ bot = commands.Bot(
     application_id=int(os.environ["DISCORD_APPLICATION_ID"]),
 )
 flight_sync_lock = asyncio.Lock()
+aircraft_license_sync_lock = asyncio.Lock()
+AIRCRAFT_LICENSES = (
+    "A-350 License",
+    "A-320 License",
+    "A-380 License",
+    "B-747 License",
+    "B-787 License",
+    "B-777 License",
+    "ATR-72 License",
+    "DHC-6 License",
+    "Concorde License",
+)
+AIRCRAFT_LICENSE_ROLE_KEYS = tuple(f"license:{license_name}" for license_name in AIRCRAFT_LICENSES)
 
 
 async def execute(query):
@@ -257,6 +270,9 @@ async def get_role_map():
     ranks = [item for item in ranks if item.get("department_key") in employee_role_keys]
     managed_role_keys.update(f"rank:{item['rank_key']}" for item in ranks)
     employee_role_keys.update(f"rank:{item['rank_key']}" for item in ranks)
+    license_role_keys = {f"license:{license_name}" for license_name in AIRCRAFT_LICENSES}
+    managed_role_keys.update(license_role_keys)
+    employee_role_keys.update(license_role_keys)
     settings_by_key = {row["setting_key"]: row["setting_value"] for row in settings}
     role_ids = {
         str(key): str(value)
@@ -280,6 +296,10 @@ async def get_role_map():
             role_ids[role_key] = str(item["discord_role_id"])
         elif role_key not in role_names:
             role_names[role_key] = str(item["display_name"])
+    for license_name in AIRCRAFT_LICENSES:
+        role_key = f"license:{license_name}"
+        if role_key not in role_ids and role_key not in role_names:
+            role_names[role_key] = license_name
     return role_ids, role_names, ranks, managed_role_keys, employee_role_keys
 
 
@@ -351,6 +371,16 @@ async def role_is_desired(role_key, user_id, user, roles, ranks, role_ids, role_
             (role_key == "vip" and memberships[0]["membership_tier"] == "vip_member_status")
             or (role_key == "executive_club" and memberships[0]["membership_tier"] == "executive_club")
         ))
+    if role_key.startswith("license:"):
+        license_name = role_key[len("license:"):]
+        licenses = await execute(
+            supabase.table("aircraft_licenses")
+            .select("aircraft")
+            .eq("user_id", user_id)
+            .eq("aircraft", license_name)
+            .limit(1)
+        )
+        return bool(licenses)
     if role_key.startswith("rank:"):
         rank_key = role_key[5:]
         rank = next((item for item in ranks if item["rank_key"] == rank_key), None)
@@ -413,9 +443,20 @@ async def drain_role_queue():
     )
     if not jobs:
         return
+    sync_state = await execute(
+        supabase.table("bot_heartbeats")
+        .select("aircraft_license_sync_completed")
+        .eq("bot_key", "primary")
+        .limit(1)
+    )
+    license_sync_completed = bool(
+        sync_state and sync_state[0].get("aircraft_license_sync_completed")
+    )
     guild = bot.get_guild(guild_id) or await bot.fetch_guild(guild_id)
     role_ids, role_names, ranks, managed_role_keys, _ = await get_role_map()
     for job in jobs:
+        if job["role_key"] in AIRCRAFT_LICENSE_ROLE_KEYS and not license_sync_completed:
+            continue
         claimed = await execute(
             supabase.table("role_sync_queue")
             .update({"status": "processing", "processing_at": datetime.utcnow().isoformat(), "attempts": job["attempts"] + 1})
@@ -500,6 +541,28 @@ async def sync_member_from_discord(member):
     except Exception as error:
         if "not linked" not in str(error).lower():
             log.exception("Discord role sync for member %s failed", member.id)
+
+
+async def sync_member_aircraft_licenses_from_discord(member, role_ids=None, role_names=None):
+    if role_ids is None or role_names is None:
+        role_ids, role_names, _, _, _ = await get_role_map()
+    mapped_keys = set(role_ids) | set(role_names)
+    managed_license_keys = sorted(set(AIRCRAFT_LICENSE_ROLE_KEYS).intersection(mapped_keys))
+    if len(managed_license_keys) != len(AIRCRAFT_LICENSE_ROLE_KEYS):
+        raise RuntimeError("Aircraft license Discord role mappings are incomplete.")
+    held_license_keys = [
+        key for key in managed_license_keys
+        if resolve_role(member.guild, key, role_ids, role_names) in member.roles
+    ]
+    await rpc(
+        "bot_sync_discord_member",
+        {
+            "discord_id": str(member.id),
+            "role_keys": held_license_keys,
+            "rank_name": None,
+            "managed_role_keys": managed_license_keys,
+        },
+    )
 
 
 def build_flight_embed(flight, booked_count=0):
@@ -686,6 +749,45 @@ async def reconcile_expired_memberships():
         log.exception("Expired membership reconciliation failed")
 
 
+async def initialize_aircraft_license_sync():
+    await write_heartbeat()
+    state = await execute(
+        supabase.table("bot_heartbeats")
+        .select("aircraft_license_sync_completed")
+        .eq("bot_key", "primary")
+        .limit(1)
+    )
+    if not state:
+        raise RuntimeError("Aircraft license sync state is missing from bot_heartbeats.")
+    if state[0].get("aircraft_license_sync_completed"):
+        return
+
+    guild = bot.get_guild(guild_id) or await bot.fetch_guild(guild_id)
+    role_ids, role_names, _, _, _ = await get_role_map()
+    for role_key in AIRCRAFT_LICENSE_ROLE_KEYS:
+        resolve_role(guild, role_key, role_ids, role_names)
+
+    imported_members = 0
+    async for member in guild.fetch_members(limit=None):
+        try:
+            await sync_member_aircraft_licenses_from_discord(member, role_ids, role_names)
+            imported_members += 1
+        except Exception as error:
+            if "not linked to a portal account" in str(error).lower():
+                continue
+            raise
+
+    updated = await execute(
+        supabase.table("bot_heartbeats")
+        .update({"aircraft_license_sync_completed": True})
+        .eq("bot_key", "primary")
+        .select("bot_key")
+    )
+    if not updated:
+        raise RuntimeError("Could not save aircraft license sync completion state.")
+    log.info("Imported aircraft-license Discord roles for %s linked members", imported_members)
+
+
 @reconcile_expired_memberships.before_loop
 async def before_reconcile_expired_memberships():
     await bot.wait_until_ready()
@@ -701,6 +803,11 @@ async def on_ready():
     guild = discord.Object(id=guild_id)
     bot.tree.copy_global_to(guild=guild)
     await bot.tree.sync(guild=guild)
+    try:
+        async with aircraft_license_sync_lock:
+            await initialize_aircraft_license_sync()
+    except Exception:
+        log.exception("Initial aircraft-license role import failed; license queue jobs will wait.")
     if not poll_queues.is_running():
         poll_queues.start()
     if not reconcile_expired_memberships.is_running():
@@ -711,7 +818,24 @@ async def on_ready():
 @bot.event
 async def on_member_update(before, after):
     if before.roles != after.roles:
-        await sync_member_from_discord(after)
+        async with aircraft_license_sync_lock:
+            await sync_member_from_discord(after)
+
+
+@bot.tree.command(name="sync-licenses", description="Sync your aircraft license roles to your portal profile.")
+@app_commands.guild_only()
+async def sync_licenses(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    try:
+        async with aircraft_license_sync_lock:
+            await sync_member_aircraft_licenses_from_discord(interaction.user)
+    except Exception as error:
+        return await interaction.followup.send(
+            f"Could not sync aircraft licenses: {clip(error)}", ephemeral=True
+        )
+    await interaction.followup.send(
+        "Your Discord aircraft-license roles are synced to your portal profile.", ephemeral=True
+    )
 
 
 @bot.tree.command(name="balance", description="Show your British Airways wallet balance.")
