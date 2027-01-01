@@ -11,9 +11,132 @@ document.addEventListener("DOMContentLoaded", async () => {
     "DHC-6 License",
     "Concorde License"
   ];
+  const aircraftNamesByLicense = {
+    "A-350 License": "Airbus A350",
+    "A-320 License": "Airbus A320",
+    "A-380 License": "Airbus A380",
+    "B-747 License": "Boeing 747",
+    "B-787 License": "Boeing 787",
+    "B-777 License": "Boeing 777",
+    "ATR-72 License": "ATR 72",
+    "DHC-6 License": "DHC-6 Twin Otter",
+    "Concorde License": "Concorde"
+  };
+  const flightRouteGroups = [
+    {
+      prefix: "WE",
+      name: "West Express 🟣",
+      routes: [
+        ["GR", "Phapos", "R001"], ["Phapos", "GR", "R002"],
+        ["GR", "Larnaca", "R003"], ["Larnaca", "GR", "R004"],
+        ["GR", "Sauthemptona", "R005"], ["Sauthemptona", "GR", "R006"],
+        ["Sauthemptona", "Phapos", "R007"], ["Phapos", "Sauthemptona", "R008"],
+        ["Sauthemptona", "Larnaca", "R009"], ["Larnaca", "Sauthemptona", "R010"],
+        ["Sauthemptona", "Tokyo Int.", "R011"], ["Tokyo Int.", "Sauthemptona", "R012"],
+        ["Grindavik", "Tokyo Int.", "R013"], ["Tokyo Int.", "Grindavik", "R014"],
+        ["GR", "Tokyo Int.", "R015"], ["Tokyo Int.", "GR", "R016"],
+        ["Tokyo Int.", "Larnaca", "R017"], ["Larnaca", "Tokyo Int.", "R018"],
+        ["Tokyo Int.", "Phapos", "R019"], ["Phapos", "Tokyo Int.", "R020"]
+      ]
+    },
+    {
+      prefix: "ET",
+      name: "East Traverse 🔴",
+      routes: [
+        ["Phapos", "Izolirani", "R001"], ["Izolirani", "Phapos", "R002"],
+        ["Larnaca", "Izolirani", "R003"], ["Izolirani", "Larnaca", "R004"],
+        ["Perth Int.", "Izolirani", "R005"], ["Izolirani", "Perth Int.", "R006"],
+        ["Perth Int.", "Phapos", "R007"], ["Phapos", "Perth Int.", "R008"],
+        ["Perth Int.", "Larnaca", "R009"], ["Larnaca", "Perth Int.", "R010"],
+        ["Perth Int.", "Tokyo Int.", "R011"], ["Tokyo Int.", "Perth Int.", "R012"],
+        ["Izolirani", "Tokyo Int.", "R013"], ["Tokyo Int.", "Izolirani", "R014"],
+        ["Tokyo Int.", "Phapos", "R015"], ["Phapos", "Tokyo Int.", "R016"],
+        ["Larnaca", "Tokyo", "R017"], ["Tokyo", "Larnaca", "R018"]
+      ]
+    },
+    {
+      prefix: "CC",
+      name: "Central Connector 🟢",
+      routes: [
+        ["GR", "Grindavik", "R001"], ["Grindavik", "GR", "R002"],
+        ["GR", "Perth Int.", "R002"], ["Perth Int.", "GR", "R003"],
+        ["GR", "Tokyo Int.", "R004"], ["Tokyo Int.", "GR", "R005"]
+      ]
+    },
+    {
+      prefix: "SL",
+      name: "SeaLine 🔵",
+      routes: [
+        ["GR", "Izolirani", "R001"], ["Izolirani", "GR", "R002"],
+        ["Izolirani", "Perth Int.", "R003"], ["Perth Int.", "Izolirani", "R004"],
+        ["GR", "Perth Int.", "R005"], ["Perth Int.", "GR", "R006"]
+      ]
+    }
+  ];
+  let nextRouteId = 0;
+  const flightRoutes = flightRouteGroups.flatMap(group => group.routes.map(([origin, destination, routeNumber]) => ({
+    id: String(nextRouteId++),
+    group: group.prefix,
+    origin,
+    destination,
+    routeCode: `${group.prefix}-${routeNumber}`
+  })));
+  const routePresetOptions = flightRouteGroups.map(group => `
+    <optgroup label="${escapeHtml(group.name)}">${flightRoutes.filter(route => route.group === group.prefix)
+      .map(route => `<option value="${route.id}">${escapeHtml(route.routeCode)} · ${escapeHtml(route.origin)} → ${escapeHtml(route.destination)}</option>`)
+      .join("")}</optgroup>
+  `).join("");
+  const airportOptions = [...new Set(flightRoutes.flatMap(route => [route.origin, route.destination]))]
+    .map(airport => `<option value="${escapeHtml(airport)}">${escapeHtml(airport)}</option>`)
+    .join("");
   const renderAircraftLicenseOptions = () => aircraftLicenseOptions
     .map(license => `<option value="${escapeHtml(license)}">${escapeHtml(license)}</option>`)
     .join("");
+  function localDateTimeToUtcIso(dateValue, timeValue, timeZone) {
+    const dateMatch = dateValue.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const timeMatch = timeValue.match(/^(\d{2}):(\d{2})$/);
+    if (!dateMatch || !timeMatch) throw new Error("Enter a valid departure date and time.");
+    const wanted = {
+      year: Number(dateMatch[1]),
+      month: Number(dateMatch[2]),
+      day: Number(dateMatch[3]),
+      hour: Number(timeMatch[1]),
+      minute: Number(timeMatch[2])
+    };
+    const wantedAsUtc = Date.UTC(wanted.year, wanted.month - 1, wanted.day, wanted.hour, wanted.minute);
+    const formatter = new Intl.DateTimeFormat("en-GB", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23"
+    });
+    const getWallClock = timestamp => {
+      const parts = Object.fromEntries(formatter.formatToParts(new Date(timestamp)).map(part => [part.type, part.value]));
+      return {
+        year: Number(parts.year),
+        month: Number(parts.month),
+        day: Number(parts.day),
+        hour: Number(parts.hour),
+        minute: Number(parts.minute)
+      };
+    };
+    let timestamp = wantedAsUtc;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const actual = getWallClock(timestamp);
+      const actualAsUtc = Date.UTC(actual.year, actual.month - 1, actual.day, actual.hour, actual.minute);
+      const difference = wantedAsUtc - actualAsUtc;
+      if (difference === 0) break;
+      timestamp += difference;
+    }
+    const resolved = getWallClock(timestamp);
+    if (Object.keys(wanted).some(key => resolved[key] !== wanted[key])) {
+      throw new Error("That Central European time does not exist because of the daylight-saving clock change. Choose another time.");
+    }
+    return new Date(timestamp).toISOString();
+  }
   const demoMode = new URLSearchParams(window.location.search).get("demo") === "1"
     && ["localhost", "127.0.0.1", "::1"].includes(window.location.hostname);
   if (demoMode) {
@@ -338,13 +461,15 @@ document.addEventListener("DOMContentLoaded", async () => {
       <div id="${prefix}-crew-${role.key}" class="crew-checkbox-list" aria-describedby="${prefix}-crew-help"></div></fieldset>`).join("")}</div>
       <p class="field-help" id="${prefix}-crew-help">Check everyone assigned to each department. Pilots must have the selected aircraft license; other departments can be left empty.</p>`;
     output.innerHTML = `<article class="card stack"><div><p class="eyebrow">Flight operations</p><h2>Schedule a flight</h2><p class="muted">Assign employees by department. At least one pilot with the matching aircraft license is required; all other roles are optional.</p></div>
-      <div class="form-grid"><div class="field"><label for="new-number">Flight number</label><input id="new-number" required></div><div class="field"><label for="new-route-code">Route code</label><input id="new-route-code" placeholder="BA204 / CC-R004"></div>
-      <div class="field"><label for="new-aircraft">Plane / aircraft</label><input id="new-aircraft" required></div><div class="field"><label for="new-license">Required aircraft license</label><select id="new-license" required><option value="" selected disabled>Choose a license</option>${renderAircraftLicenseOptions()}</select></div>
-      <div class="field"><label for="new-origin">From / origin</label><input id="new-origin" required></div><div class="field"><label for="new-destination">To / destination</label><input id="new-destination" required></div>
-      <div class="field"><label for="new-date">Departure date</label><input id="new-date" type="date" required></div><div class="field"><label for="new-time">Departure time</label><input id="new-time" type="time" required></div>
-      <div class="field"><label for="new-arrival">Plane arrival time</label><input id="new-arrival" type="time"><small>Aircraft arrival / positioning time</small></div><div class="field"><label for="new-capacity">Passenger capacity</label><input id="new-capacity" type="number" value="15" min="1" max="15" required><small>Maximum 15 passengers; the server has 20 total slots.</small></div>
-      <div class="field"><label for="new-gate">Gate</label><input id="new-gate"></div><div class="field"><label for="new-boarding-start">Boarding starts</label><input id="new-boarding-start" type="time"></div>
-      <div class="field"><label for="new-boarding-end">Boarding ends</label><input id="new-boarding-end" type="time"></div></div>
+      <div class="form-grid"><div class="field"><label for="new-number">Flight number</label><input id="new-number" value="#0001" required><small>Template only; every flight number must be unique.</small></div>
+      <div class="field"><label for="new-route-preset">Route preset</label><select id="new-route-preset"><option value="">Choose a preset or use From / To</option>${routePresetOptions}</select><small id="new-route-help">Selecting a preset fills the route and both airports. You can also choose From and To.</small></div>
+      <div class="field"><label for="new-route-code">Route code</label><input id="new-route-code" placeholder="Selected route code" readonly></div>
+      <div class="field"><label for="new-aircraft">Plane / aircraft</label><input id="new-aircraft" required></div><div class="field"><label for="new-license">Required aircraft license</label><select id="new-license" required><option value="" selected disabled>Choose a license</option>${renderAircraftLicenseOptions()}</select><small>Selecting a license fills the full aircraft name.</small></div>
+      <div class="field"><label for="new-origin">From / origin</label><select id="new-origin" required><option value="" selected disabled>Choose origin</option>${airportOptions}</select></div><div class="field"><label for="new-destination">To / destination</label><select id="new-destination" required><option value="" selected disabled>Choose destination</option>${airportOptions}</select></div>
+      <div class="field"><label for="new-date">Departure date</label><input id="new-date" type="date" required></div><div class="field"><label for="new-time">Departure time (CET / CEST)</label><input id="new-time" type="time" required><small>Enter Europe/Belgrade local time; Discord shows each member their local time.</small></div>
+      <div class="field"><label for="new-arrival">Plane arrival time (CET / CEST)</label><input id="new-arrival" type="time"><small>Aircraft arrival / positioning time</small></div><div class="field"><label for="new-capacity">Passenger capacity</label><input id="new-capacity" type="number" value="15" min="1" max="15" required><small>Maximum 15 passengers; the server has 20 total slots.</small></div>
+      <div class="field"><label for="new-gate">Gate</label><input id="new-gate"></div><div class="field"><label for="new-boarding-start">Boarding starts (CET / CEST)</label><input id="new-boarding-start" type="time"></div>
+      <div class="field"><label for="new-boarding-end">Boarding ends (CET / CEST)</label><input id="new-boarding-end" type="time"></div></div>
       <div><h3>Assign the flight crew</h3>${renderCrewFields("new")}</div>
       <div class="field"><label for="new-host-info">Flight hosting information</label><textarea id="new-host-info" placeholder="For example: Boarding closes in 3 hours. We need 3 more crew members."></textarea></div>${reasonInput}
       <fieldset class="flight-class-options"><legend>Cabins offered on this flight</legend><p class="muted">Choose the classes this aircraft will carry; select at least one.</p><div class="class-toggle-grid">
@@ -393,7 +518,47 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
     await refreshCrew("new", qs("#new-license").value.trim());
     if (flights.length) await loadCrewForFlight(qs("#edit-crew-flight").value);
-    qs("#new-license").addEventListener("change", () => refreshCrew("new", qs("#new-license").value.trim()));
+    const routePreset = qs("#new-route-preset");
+    const routeCodeInput = qs("#new-route-code");
+    const routeHelp = qs("#new-route-help");
+    routePreset.addEventListener("change", () => {
+      const selectedRoute = flightRoutes.find(route => route.id === routePreset.value);
+      if (!selectedRoute) {
+        routeCodeInput.value = "";
+        routeHelp.textContent = "Choose a preset or a matching From / To pair.";
+        return;
+      }
+      qs("#new-origin").value = selectedRoute.origin;
+      qs("#new-destination").value = selectedRoute.destination;
+      routeCodeInput.value = selectedRoute.routeCode;
+      routeHelp.textContent = `${selectedRoute.group} route selected; route code and airports filled in.`;
+    });
+    const updateRouteFromAirports = () => {
+      const origin = qs("#new-origin").value;
+      const destination = qs("#new-destination").value;
+      if (!origin || !destination) return;
+      const matches = flightRoutes.filter(route => route.origin === origin && route.destination === destination);
+      if (matches.length === 1) {
+        routePreset.value = matches[0].id;
+        routeCodeInput.value = matches[0].routeCode;
+        routeHelp.textContent = `${matches[0].group} route matched automatically.`;
+      } else if (matches.length > 1) {
+        routePreset.value = "";
+        routeCodeInput.value = "";
+        routeHelp.textContent = "More than one route uses this airport pair. Choose the correct service in Route preset.";
+      } else {
+        routePreset.value = "";
+        routeCodeInput.value = "";
+        routeHelp.textContent = "No preset route matches this pair. Choose a listed route.";
+      }
+    };
+    qs("#new-origin").addEventListener("change", updateRouteFromAirports);
+    qs("#new-destination").addEventListener("change", updateRouteFromAirports);
+    qs("#new-license").addEventListener("change", () => {
+      const aircraftName = aircraftNamesByLicense[qs("#new-license").value];
+      if (aircraftName) qs("#new-aircraft").value = aircraftName;
+      refreshCrew("new", qs("#new-license").value.trim());
+    });
     qs("#edit-crew-flight").addEventListener("change", () => loadCrewForFlight(qs("#edit-crew-flight").value));
     output.querySelectorAll("[data-load-crew]").forEach(button => button.onclick = () => {
       qs("#edit-crew-flight").value = button.dataset.loadCrew;
@@ -405,21 +570,28 @@ document.addEventListener("DOMContentLoaded", async () => {
       const departureTime = qs("#new-time").value;
       const crewAssignments = selectedCrew("new");
       if (!departureDate || !departureTime || !qs("#new-number").value.trim() || !qs("#new-license").value.trim()
-        || !qs("#new-aircraft").value.trim() || !qs("#new-origin").value.trim() || !qs("#new-destination").value.trim()) {
-        return showMessage(qs("#staff-message"), "Flight number, plane, origin, destination, required license, and departure date/time are required.", true);
+        || !qs("#new-aircraft").value.trim() || !qs("#new-origin").value.trim() || !qs("#new-destination").value.trim()
+        || !routeCodeInput.value.trim()) {
+        return showMessage(qs("#staff-message"), "Flight number, a valid preset route, plane, required license, and departure date/time are required.", true);
       }
       if (!crewAssignments.pilots.length) return showMessage(qs("#staff-message"), "Assign at least one pilot with the selected aircraft license.", true);
       const classAvailability = Object.fromEntries(flightClasses.map((name,index) => [name, qs(`[data-class-offer="${index}"]`).checked]));
       if (!Object.values(classAvailability).some(Boolean)) return showMessage(qs("#staff-message"), "Choose at least one cabin class for this flight.", true);
+      let departureAt;
+      try {
+        departureAt = localDateTimeToUtcIso(departureDate, departureTime, "Europe/Belgrade");
+      } catch (timeError) {
+        return showMessage(qs("#staff-message"), timeError.message || String(timeError), true);
+      }
       const payload = {
         flight_number: qs("#new-number").value.trim(),
-        route_code: qs("#new-route-code").value.trim(),
+        route_code: routeCodeInput.value.trim(),
         aircraft: qs("#new-aircraft").value.trim(),
         aircraft_arrival_time: qs("#new-arrival").value,
         origin: qs("#new-origin").value.trim(),
         destination: qs("#new-destination").value.trim(),
         required_license: qs("#new-license").value.trim(),
-        departure_at: new Date(`${departureDate}T${departureTime}`).toISOString(),
+        departure_at: departureAt,
         flight_date: departureDate,
         display_time: departureTime,
         gate: qs("#new-gate").value.trim(),

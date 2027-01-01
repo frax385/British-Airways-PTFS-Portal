@@ -72,6 +72,14 @@ def clip(value, limit=1000):
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def discord_timestamp(value):
+    instant = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if instant.tzinfo is None:
+        zone = ZoneInfo(os.getenv("FLIGHT_TIMEZONE", "Europe/Belgrade"))
+        instant = instant.replace(tzinfo=zone)
+    return int(instant.timestamp())
+
+
 def build_store_products(settings, membership_tier=None):
     unlocks = settings.get("class_unlock_prices") or {}
     tickets = settings.get("ticket_prices") or {}
@@ -248,12 +256,12 @@ def parse_departure(date_text, time_text):
             pass
     if parsed_date is None or parsed_time is None:
         raise ValueError("Use a supported date (YYYY-MM-DD or DD/MM/YYYY) and time (24-hour HH:MM or 12-hour AM/PM).")
-    zone = ZoneInfo(os.getenv("FLIGHT_TIMEZONE", "Europe/London"))
+    zone = ZoneInfo(os.getenv("FLIGHT_TIMEZONE", "Europe/Belgrade"))
     return datetime.combine(parsed_date, parsed_time, tzinfo=zone).isoformat()
 
 
 def parse_event_start(flight):
-    zone = ZoneInfo(os.getenv("FLIGHT_TIMEZONE", "Europe/London"))
+    zone = ZoneInfo(os.getenv("FLIGHT_TIMEZONE", "Europe/Belgrade"))
     departure = None
     departure_text = str(flight.get("departure_at") or "").strip()
     if departure_text:
@@ -635,6 +643,7 @@ def build_flight_embed(flight, booked_count=0):
     if not title.lower().startswith("flight "):
         title = f"Flight {title}"
     route = flight.get("route_code") or f"{flight.get('origin') or '—'} → {flight.get('destination') or '—'}"
+    departure_timestamp = discord_timestamp(flight["departure_at"])
     description = (
         f"**💾 Route:** {clip(route, 120)}\n"
         f"**✈️ Plane:** {clip(flight.get('aircraft'), 120)}\n"
@@ -648,9 +657,9 @@ def build_flight_embed(flight, booked_count=0):
         f"Airport Workers: {clip(flight.get('airport_workers'), 120)}\n\n"
         f"**🛫 From:** {clip(flight.get('origin'), 120)}\n"
         f"**🛬 To:** {clip(flight.get('destination'), 120)}\n"
-        f"**🕒 Time:** {clip(flight.get('display_time'), 120)}\n"
-        f"**🗓️ Date:** {clip(flight.get('flight_date'), 120)}\n\n"
-        "The event link will be sent shortly along with a ping below. Please indicate interest if you plan to attend. "
+        f"**🕒 Departure:** <t:{departure_timestamp}:F> · <t:{departure_timestamp}:R>\n"
+        f"**CET/CEST input:** {clip(flight.get('display_time'), 40)} · {clip(flight.get('flight_date'), 40)}\n\n"
+        "The event invite and Flight Pings announcement follow below. Please indicate interest if you plan to attend. "
         "Assigned employees, please confirm your attendance in your departmental channels."
     )
     embed = discord.Embed(title=clip(title, 256), description=description[:4000], color=0xEB2226)
@@ -665,11 +674,11 @@ def build_flight_embed(flight, booked_count=0):
     if flight.get("gate"):
         embed.add_field(name="🚪 Gate", value=clip(flight["gate"]), inline=True)
     if flight.get("aircraft_arrival_time"):
-        embed.add_field(name="✈️ Plane arrival", value=clip(flight["aircraft_arrival_time"]), inline=True)
+        embed.add_field(name="✈️ Plane arrival (CET/CEST)", value=clip(flight["aircraft_arrival_time"]), inline=True)
     if flight.get("boarding_begins"):
-        embed.add_field(name="🎫 Boarding begins", value=clip(flight["boarding_begins"]), inline=True)
+        embed.add_field(name="🎫 Boarding begins (CET/CEST)", value=clip(flight["boarding_begins"]), inline=True)
     if flight.get("boarding_ends"):
-        embed.add_field(name="🎫 Boarding ends", value=clip(flight["boarding_ends"]), inline=True)
+        embed.add_field(name="🎫 Boarding ends (CET/CEST)", value=clip(flight["boarding_ends"]), inline=True)
     if flight.get("host_info"):
         embed.add_field(name="Flight information", value=clip(flight["host_info"]), inline=False)
     embed.set_footer(text="British Airways PTFS · FlyCoreX Flight Management System")
@@ -679,7 +688,7 @@ def build_flight_embed(flight, booked_count=0):
 async def get_flight(flight_id):
     rows = await execute(
         supabase.table("flights")
-        .select("id,flight_number,route_code,origin,destination,aircraft,aircraft_arrival_time,escorts,pilots,atc,ground_ops,cabin_crew,coast_guards,airport_workers,required_license,departure_at,flight_date,display_time,gate,boarding_begins,boarding_ends,status,passenger_capacity,class_availability,host_info,discord_guild_id,discord_channel_id,discord_message_id,discord_event_id")
+        .select("id,flight_number,route_code,origin,destination,aircraft,aircraft_arrival_time,escorts,pilots,atc,ground_ops,cabin_crew,coast_guards,airport_workers,required_license,departure_at,flight_date,display_time,gate,boarding_begins,boarding_ends,status,passenger_capacity,class_availability,host_info,discord_guild_id,discord_channel_id,discord_message_id,discord_event_id,discord_event_notice_sent")
         .eq("id", flight_id)
         .limit(1)
     )
@@ -726,7 +735,7 @@ async def sync_flight_event(flight):
     if terminal_status is not None:
         if event is not None:
             await event.edit(status=terminal_status)
-        return
+        return event
 
     channel_id = os.getenv("DISCORD_FLIGHT_EVENT_CHANNEL_ID")
     if not channel_id:
@@ -755,10 +764,12 @@ async def sync_flight_event(flight):
         )
     route = flight.get("route_code") or f"{flight.get('origin') or '—'} → {flight.get('destination') or '—'}"
     title = clip(f"{flight.get('flight_number') or 'Flight'} · {route}", 100)
+    departure_timestamp = discord_timestamp(flight["departure_at"])
+    planned_start_timestamp = int(planned_start_time.timestamp())
     description = clip(
         f"{flight.get('flight_number') or 'Flight'} · {route}. "
-        f"Planned boarding/event start: {planned_start_time.isoformat()}. "
-        f"Scheduled departure: {flight.get('display_time') or planned_start_time.isoformat()}.",
+        f"Boarding/event starts <t:{planned_start_timestamp}:F> (<t:{planned_start_timestamp}:R>). "
+        f"Departure is <t:{departure_timestamp}:F> (<t:{departure_timestamp}:R>).",
         1000,
     )
 
@@ -789,6 +800,7 @@ async def sync_flight_event(flight):
         if not saved_flight:
             await event.delete()
             raise RuntimeError("The flight was deleted before its Discord event could be linked.")
+    return event
 
 
 async def sync_flight_message(flight_id):
@@ -796,7 +808,7 @@ async def sync_flight_message(flight_id):
     bookings = await execute(
         supabase.table("bookings").select("id").eq("flight_id", flight_id).eq("status", "Booked")
     )
-    await sync_flight_event(flight)
+    event = await sync_flight_event(flight)
     channel = await flight_channel(flight)
     embed = build_flight_embed(flight, len(bookings))
     message = None
@@ -820,6 +832,26 @@ async def sync_flight_message(flight_id):
             )
             .eq("id", flight_id)
         )
+    if (
+        event is not None
+        and not flight.get("discord_event_notice_sent", True)
+        and str(flight.get("status") or "").casefold() not in {"canceled", "ended"}
+    ):
+        ping_role = discord.utils.get(message.guild.roles, name="Flight Pings")
+        if ping_role is None:
+            raise RuntimeError('Create a Discord role named exactly "Flight Pings" so the bot can announce scheduled events.')
+        await channel.send(
+            f"{ping_role.mention} Flight event: {event.url}",
+            allowed_mentions=discord.AllowedMentions(roles=[ping_role]),
+        )
+        notice_saved = await execute(
+            supabase.table("flights")
+            .update({"discord_event_notice_sent": True})
+            .eq("id", flight_id)
+            .select("id")
+        )
+        if not notice_saved:
+            raise RuntimeError("The flight was removed before its event announcement could be recorded.")
     return message
 
 

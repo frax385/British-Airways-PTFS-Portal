@@ -89,6 +89,7 @@ create table public.flights (
   discord_channel_id text,
   discord_message_id text,
   discord_event_id text,
+  discord_event_notice_sent boolean not null default false,
   passenger_capacity integer not null default 15 check (passenger_capacity between 1 and 15),
   class_availability jsonb not null default '{"Economy":true,"Premium Economy":true,"Business":true,"First Class":true}'::jsonb,
   notes text not null default '',
