@@ -39,6 +39,7 @@ bot = commands.Bot(
 )
 flight_sync_lock = asyncio.Lock()
 aircraft_license_sync_lock = asyncio.Lock()
+unmanaged_role_failures_cleared = False
 AIRCRAFT_LICENSES = (
     "A-350 License",
     "A-320 License",
@@ -51,6 +52,7 @@ AIRCRAFT_LICENSES = (
     "Concorde License",
 )
 AIRCRAFT_LICENSE_ROLE_KEYS = tuple(f"license:{license_name}" for license_name in AIRCRAFT_LICENSES)
+DISCORD_UNMANAGED_ROLE_KEYS = frozenset({"airport_worker"})
 
 
 async def execute(query):
@@ -253,6 +255,7 @@ async def get_role_map():
         .select("role_key,display_name,discord_role_id,employee_role,membership_role")
         .or_("employee_role.eq.true,membership_role.eq.true")
     )
+    app_roles = [item for item in app_roles if item["role_key"] not in DISCORD_UNMANAGED_ROLE_KEYS]
     managed_role_keys = {item["role_key"] for item in app_roles}
     employee_role_keys = {item["role_key"] for item in app_roles if item.get("employee_role")}
     ranks, settings = await asyncio.gather(
@@ -427,6 +430,7 @@ async def sync_role_job(guild, job, role_ids, role_names, ranks):
 
 
 async def drain_role_queue():
+    global unmanaged_role_failures_cleared
     stale_before = datetime.utcnow().replace(microsecond=0).isoformat() + "+00:00"
     await execute(
         supabase.table("role_sync_queue")
@@ -434,15 +438,6 @@ async def drain_role_queue():
         .eq("status", "processing")
         .lt("processing_at", stale_before)
     )
-    jobs = await execute(
-        supabase.table("role_sync_queue")
-        .select("id,user_id,role_key,action,attempts")
-        .eq("status", "pending")
-        .order("id")
-        .limit(30)
-    )
-    if not jobs:
-        return
     sync_state = await execute(
         supabase.table("bot_heartbeats")
         .select("aircraft_license_sync_completed")
@@ -452,6 +447,33 @@ async def drain_role_queue():
     license_sync_completed = bool(
         sync_state and sync_state[0].get("aircraft_license_sync_completed")
     )
+    if DISCORD_UNMANAGED_ROLE_KEYS and not unmanaged_role_failures_cleared:
+        await execute(
+            supabase.table("role_sync_queue")
+            .update(
+                {
+                    "status": "done",
+                    "processing_at": None,
+                    "processed_at": datetime.utcnow().isoformat(),
+                    "error_message": None,
+                }
+            )
+            .in_("role_key", sorted(DISCORD_UNMANAGED_ROLE_KEYS))
+            .eq("status", "failed")
+        )
+        unmanaged_role_failures_cleared = True
+    jobs_query = (
+        supabase.table("role_sync_queue")
+        .select("id,user_id,role_key,action,attempts")
+        .eq("status", "pending")
+        .order("id")
+        .limit(30)
+    )
+    if not license_sync_completed:
+        jobs_query = jobs_query.not_.in_("role_key", list(AIRCRAFT_LICENSE_ROLE_KEYS))
+    jobs = await execute(jobs_query)
+    if not jobs:
+        return
     guild = bot.get_guild(guild_id) or await bot.fetch_guild(guild_id)
     role_ids, role_names, ranks, managed_role_keys, _ = await get_role_map()
     for job in jobs:
