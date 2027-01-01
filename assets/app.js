@@ -104,17 +104,8 @@ function updateThemeButton(button) {
 }
 
 function installThemeToggle() {
-  let button = qs("#theme-toggle");
-  if (!button) {
-    const nav = qs(".nav");
-    const login = qs("#login-button");
-    if (!nav || !login) return;
-    button = document.createElement("button");
-    button.id = "theme-toggle";
-    button.type = "button";
-    button.className = "theme-toggle";
-    nav.insertBefore(button, login);
-  }
+  const button = qs("#theme-toggle");
+  if (!button) return;
   button.addEventListener("click", () => {
     activeTheme = activeTheme === "dark" ? "light" : "dark";
     document.documentElement.dataset.theme = activeTheme;
